@@ -268,7 +268,14 @@ function Invoke-Exact([string]$Path, [string]$Method = 'GET', [string]$Body, [in
         }
         if ($status -lt 200 -or $status -ge 300) {
             if ($status -in 401,429 -or $status -ge 500) { $session.StopRun = $true }
-            if ($status -eq 403) { throw "Exact HTTP 403 bij $Method $resource. $httpResult. Kantoor $OfficeDivision, doeldivisie $logDivision." }
+            if ($status -eq 403) {
+                $explanation = "Exact HTTP 403 bij $Method $resource. $httpResult. Kantoor $OfficeDivision, doeldivisie $logDivision."
+                if ($xml -and $resource.EndsWith('?Topic=UserAdministrations')) {
+                    $operation = if ($Method -eq 'GET') { 'Lezen van administratietoewijzingen' } else { 'Aanvragen van tijdelijke toegang' }
+                    throw "$explanation $operation via XML is geweigerd. Nieuwe appregistraties hebben alleen REST-toegang. Zie https://status.exact.com/incidents/k57dpy7yjhkj"
+                }
+                throw $explanation
+            }
             throw "Exact HTTP $status bij $Method. Controleer rechten, app-toestemming en API-limieten."
         }
         return $response

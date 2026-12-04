@@ -108,7 +108,7 @@ function Invoke-WebRequest {
     }
     if ($p -eq '/docs/XMLDownload.aspx') {
         Assert-Test ($q['_Division_'] -eq '10' -and $q['Topic'] -ceq 'UserAdministrations') 'verkeerde XML-context'
-        if ($mock.XmlDenied) { return New-Response 'Forbidden - User division is not within division scope. Detail: fictief' 403 }
+        if ($mock.XmlDenied) { return New-Response $mock.XmlDenied 403 }
         return Get-TestXml $q
     }
     if ($p -eq '/docs/XMLUpload.aspx') {
@@ -281,11 +281,16 @@ try {
     }
     [IO.File]::Copy((Join-Path $PSScriptRoot '.env.example'),$localSettings,$true)
     Reset-Fixture
-    $mock.XmlDenied=$true
+    $mock.XmlDenied='Forbidden - User division is not within division scope. Detail: fictief'
     $message=''
     try { $null = Invoke-Fixture $true $true $false -CsvPath (Join-Path $tempFolder 'xml-403.csv') } catch { $message=$_.Exception.Message }
     $log=[IO.File]::ReadAllText((Join-Path $tempFolder 'xml-403-acties.csv'))
-    Assert-Test ($message -match 'HTTP 403.*UserAdministrations.*buiten appmachtiging' -and "$message$log" -notmatch 'Detail: fictief' -and !$mock.Reads.Count) 'XML-weigering na geldige OAuth zonder dagboekaanroep'
+    Assert-Test ($message -match 'HTTP 403.*UserAdministrations.*buiten appmachtiging' -and $message -match 'Nieuwe appregistraties hebben alleen REST-toegang' -and "$message$log" -notmatch 'Detail: fictief' -and !$mock.Reads.Count -and !$mock.Changes.Count) 'XML-weigering met diagnose voor nieuwe registraties, zonder dagboekaanroep of wijzigingen'
+    Reset-Fixture
+    $mock.XmlDenied='Forbidden'
+    $message=''
+    try { $null = Invoke-Fixture $true $true $false -CsvPath (Join-Path $tempFolder 'xml-403-onbekend.csv') } catch { $message=$_.Exception.Message }
+    Assert-Test ($message -like '*oorzaak niet gespecificeerd*Lezen van administratietoewijzingen via XML*alleen REST-toegang*' -and !$mock.Reads.Count -and !$mock.Changes.Count) 'algemene 403 geeft de XML-beperking zonder een reden aan Exact toe te schrijven'
     # Zonder parameters: standaardkeuzes, invoercontrole en genummerde referentiegebruiker.
     Reset-Fixture
     foreach ($answer in @($testCallback,'5','','','','ongeldig',$registration.ToString(),'0','10','20','','0','2')) { $mock.Answers.Enqueue($answer) }

@@ -2,6 +2,8 @@
 
 Controleer in meerdere Exact Online-administraties of btw is toegestaan op memoriaaldagboek **94 – Loonjournaalposten**. Het PowerShell-script kan het vinkje aanzetten als code en naam exact overeenkomen, het dagboek ongeblokkeerd is en btw nog uitstaat.
 
+**Compatibiliteit met nieuwe apps.** Exact bevestigde op 2 december 2026 dat nieuwe appregistraties uitsluitend de REST-API kunnen gebruiken. Deze bèta heeft voor de selectie van administraties én voor tijdelijke toegang het XML-onderwerp `UserAdministrations` nodig. Daardoor stopt ook een alleen-lezen run met een nieuwe app bij de gebruikerskeuze. Bestaande XML-koppelingen worden vanaf 2027 gefaseerd afgebouwd. [Mededeling van Exact](https://status.exact.com/incidents/k57dpy7yjhkj)
+
 ## Probeer de lokale zelftest
 
 Gebruik PowerShell 7.2 of hoger. De zelftest voert het script uit met fictieve HTTP-antwoorden voor onder meer honderd klantadministraties. Je hebt hiervoor geen Exact-account nodig.
@@ -12,7 +14,7 @@ pwsh -NoProfile -File ./Test-ExactLoonjournaal.ps1
 
 ## Verbind met Exact Online Nederland
 
-1. Meld je met een bevoegde gebruiker aan bij de kantooradministratie. Open via de administratienaam **Import/Export → Overige → Appregistraties → Nieuw**. Registreer een interne app en bewaar de Client ID en het client secret. [Exact Online Developer](https://www.exact.com/nl/app-store/developer)
+1. Voor een live run is een bestaande interne app met werkende XML-toegang nodig. Gebruik de Client ID en het client secret van de app die voor deze koppeling is bedoeld. Een nieuwe registratie is geschikt voor REST-integraties. [Exact Online Developer](https://www.exact.com/nl/app-store/developer)
 2. Registreer een HTTPS-callback op een domein dat je beheert. Het script gebruikt de standaard HTTPS-poort en verwacht een URL zonder query of fragment. Een eigen pad dat een 404 geeft werkt als de volledige terugkeer-URL in de adresbalk blijft staan. De website ontvangt de eenmalige OAuth-code in de querystring. Houd die buiten toegangslogs en analytics. [Exact over OAuth-toestemming](https://support.exactonline.com/community/s/article/All-All-DNO-Content-oauth-eol-oauth-devstep2?language=en_GB)
 3. Gebruik een uitvoerende gebruiker die administratietoegang en dagboeken mag bekijken. Een schrijfrun vereist ook de bevoegdheid om eigen administratietoegang toe te kennen en dagboeken te onderhouden. Geef de app toegang tot de gekozen administraties en waar nodig de datascope **Financial generalledgers**. [Exact over dagboeken](https://start.exactonline.nl/docs/HlpRestAPIResourcesDetails.aspx?name=financialJournals)
 4. Open je kantooradministratie in Exact. De technische divisiecode staat in de URL achter `_Division_=`. Kies daarnaast een aparte testadministratie. Gebruik voor alle selectie de technische divisiecode.
