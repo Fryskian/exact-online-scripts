@@ -1,0 +1,88 @@
+name: Publiceer release
+
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-exact-online
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Test met fictieve administraties
+        run: ./Test-ExactLoonjournaal.ps1
+
+      - name: Bouw de distributie
+        run: |
+          $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
+          $archive = ./New-ReleaseArchive.ps1 -Version $version -OutputDirectory $env:RUNNER_TEMP
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+          "RELEASE_ARCHIVE=$archive" >> $env:GITHUB_ENV
+
+      - name: Publiceer de geteste ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "v$env:RELEASE_VERSION"
+          $name = Split-Path -Leaf $env:RELEASE_ARCHIVE
+          $repo = $env:GITHUB_REPOSITORY
+          $base = "$env:GITHUB_API_URL/repos/$repo"
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $prerelease = $env:RELEASE_VERSION.Contains('-')
+          $digest = 'sha256:' + (Get-FileHash -LiteralPath $env:RELEASE_ARCHIVE).Hash.ToLowerInvariant()
+
+          # De lijst toont ook een eventueel eerder opgeslagen concept met dezelfde tag.
+          $items = gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | {id,tag_name,draft,target_commitish} | @json'
+          if ($LASTEXITCODE -ne 0) { throw 'Ophalen van releases is mislukt.' }
+          $release = $items | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object tag_name -CEQ $tag | Select-Object -First 1
+          if ($release -and !$release.draft) {
+              $existing = Invoke-RestMethod "$base/releases/$($release.id)" -Headers $headers
+              if ($name -cnotin $existing.assets.name) { throw "Release $tag mist $name." }
+              Write-Host "Al gepubliceerd: $($existing.html_url)"
+              return
+          }
+          if ($release -and $release.target_commitish -notin @('main', $env:GITHUB_SHA)) {
+              throw "Het bestaande concept verwijst naar een andere commit."
+          }
+          $metadata = @{
+              tag_name = $tag
+              target_commitish = $env:GITHUB_SHA
+              name = "Loonjournaal 94 · $tag"
+              draft = $true
+              prerelease = $prerelease
+              body = "Download de distributie-ZIP met het PowerShell-script, de handleiding en een lege .env. De zelftest gebruikt fictieve administraties. Valideer tijdelijke toegang, de btw-wijziging en het verlopen van toegang in een eigen testadministratie."
+          }
+          if (!$release) {
+              $release = Invoke-RestMethod "$base/releases" -Headers $headers -Method Post -ContentType 'application/json' -Body ($metadata | ConvertTo-Json)
+          }
+          $url = "$base/releases/$($release.id)"
+          $assets = Invoke-RestMethod "$url/assets" -Headers $headers
+          $asset = $assets | Where-Object name -CEQ $name
+          if (!$asset) {
+              $upload = "https://uploads.github.com/repos/$repo/releases/$($release.id)/assets?name=$name"
+              $asset = Invoke-RestMethod $upload -Headers $headers -Method Post -ContentType 'application/zip' -InFile $env:RELEASE_ARCHIVE
+          }
+          if ($asset.digest -ne $digest) { throw "SHA-256 van het releasebestand wijkt af." }
+          $metadata.draft = $false
+          $published = Invoke-RestMethod $url -Headers $headers -Method Patch -ContentType 'application/json' -Body ($metadata | ConvertTo-Json)
+          if ($published.draft -or $published.prerelease -ne $prerelease) { throw 'Onverwachte publicatiestatus.' }
+          "$($published.html_url) · $($asset.name) · $digest" >> $env:GITHUB_STEP_SUMMARY

@@ -59,10 +59,12 @@ De zelftest bestrijkt selectie, bevestiging, logging, tijdelijke toegang en fout
 
 ## Een release maken
 
-Draai de zelftest op de te taggen commit. Bouw de distributie-ZIP met hetzelfde versienummer dat je voor de Git-tag gebruikt:
+Zet het nieuwe versienummer in `VERSION`, bijvoorbeeld `0.1.0-beta.2`, en commit de wijziging op `main`. GitHub Actions draait de Windows-zelftest, bouwt de ZIP en controleert de SHA-256 bij het uploaden. Na een geslaagde controle publiceert GitHub de versie met een tag zoals `v0.1.0-beta.2`. Een versienummer met een achtervoegsel zoals `-beta.2` verschijnt als prerelease.
+
+Je kunt dezelfde ZIP lokaal bouwen vanuit de projectmap:
 
 ```powershell
-.\New-ReleaseArchive.ps1 -Version 0.1.0-beta.1
+.\New-ReleaseArchive.ps1 -Version ((Get-Content -LiteralPath VERSION -Raw).Trim())
 ```
 
-Koppel de GitHub Release aan de tag `v0.1.0-beta.1` en voeg de gegenereerde ZIP als releasebestand toe. Een bestaande versie-ZIP kan niet worden overschreven. De meegeleverde `.env` komt altijd uit het lege sjabloon. Bewaar bij het installeren van een volgende release je lokale instellingen.
+De meegeleverde `.env` komt uit het lege sjabloon. Bewaar bij het installeren van een volgende release je lokale instellingen.

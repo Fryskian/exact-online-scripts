@@ -18,20 +18,25 @@ foreach ($line in [IO.File]::ReadLines($template)) {
 }
 
 $files = @('README.md','Invoke-ExactLoonjournaal.ps1','Test-ExactLoonjournaal.ps1',
-    'New-ReleaseArchive.ps1','.env.example','.gitignore','.github/workflows/test.yml')
+    'New-ReleaseArchive.ps1','.env.example','.gitignore','.github/workflows/test.yml',
+    '.github/workflows/release.yml','VERSION')
 foreach ($optional in @('LICENSE','CHANGELOG.md')) {
     if (Test-Path -LiteralPath (Join-Path $PSScriptRoot $optional) -PathType Leaf) { $files += $optional }
 }
 
+# ZIP-datum onafhankelijk van checkout en bouwmoment.
+$timestamp = [DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
 $temporary = Join-Path $directory ([guid]::NewGuid().ToString() + '.tmp')
 try {
     $archive = [IO.Compression.ZipFile]::Open($temporary,'Create')
     try {
         foreach ($name in $files) {
             $source = Join-Path $PSScriptRoot $name
-            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$source,$name)
+            $entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$source,$name)
+            $entry.LastWriteTime = $timestamp
         }
-        $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$template,'.env')
+        $entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$template,'.env')
+        $entry.LastWriteTime = $timestamp
     } finally { $archive.Dispose() }
     [IO.File]::Move($temporary,$destination)
     Write-Output $destination
