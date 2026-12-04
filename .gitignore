@@ -1,0 +1,15 @@
+# Alleen publicatiebestanden uit deze werkmap opnemen.
+/*
+!/.gitignore
+!/.env.example
+!/README.md
+!/LICENSE
+!/CHANGELOG.md
+!/Invoke-ExactLoonjournaal.ps1
+!/New-ReleaseArchive.ps1
+!/Test-ExactLoonjournaal.ps1
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/test.yml

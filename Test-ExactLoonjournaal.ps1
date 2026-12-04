@@ -1,0 +1,461 @@
+#requires -Version 7.2
+# Voert het echte script uit met lokale antwoorden op de browser- en HTTP-aanroepen.
+# De nummers en gebruikers hieronder zijn uitsluitend testdata.
+$ErrorActionPreference = 'Stop'
+$sourceProgram = Join-Path $PSScriptRoot 'Invoke-ExactLoonjournaal.ps1'
+$owner = [guid]'00000000-0000-4000-8000-000000000001'
+$reference = [guid]'00000000-0000-4000-8000-000000000002'
+$registration = [guid]'00000000-0000-4000-8000-000000000003'
+$testCallback = 'https://kantoor.example.invalid/exact-oauth-callback'
+$testSecret = ConvertTo-SecureString 'fictief' -AsPlainText -Force
+
+function Assert-Test($Condition, [string]$Message) {
+    if (!$Condition) { throw "Schaaltest mislukt: $Message" }
+}
+function Reset-Fixture {
+    $script:mock = @{
+        Divisions=@(10,20) + @(1001..1100); Own=@{}; OwnEndDates=@{}; Inherited=@{}; Journals=@{}; Names=@{}; EndDates=@{}; Changes=@(); Reads=@()
+        State=''; ReplyMode='OK'; Current=10; HideReadback=$false; Drift=$false; BadSessionDivision=0
+        Answers=[Collections.Generic.Queue[string]]::new(); ConfirmReply='IKBENBEWUST'; ConfirmCount=0
+        Opened=@(); HttpCount=0; OpenFails=$false; AfterReview=$null; RetryOnce=$false
+        Secret='fictief'; TokenReply='OK'; RefreshOnce=$false; XmlDenied=$false; WrongGrantDate=$false
+    }
+    foreach ($n in $mock.Divisions) {
+        $mock.Journals[$n] = @{ID=[guid]::NewGuid().ToString(); Division=$n; Code='94'; Description='Loonjournaalposten'; Type=90; IsBlocked=$false; AllowVAT=$false}
+        if ($n -le 20 -or $n % 2 -eq 1) { $mock.Own[$n]=$true }
+    }
+}
+function Start-Process([string]$FilePath) {
+    $mock.State = [Web.HttpUtility]::ParseQueryString(([uri]$FilePath).Query)['state']
+}
+function Start-Sleep([int]$Seconds) { Assert-Test ($Seconds -eq 1) 'wachttijd na limietmelding' }
+function Invoke-Item([string]$LiteralPath,$ErrorAction) {
+    Assert-Test (!$mock.Changes.Count -or $mock.ConfirmCount -gt 0) 'plan openen vóór wijzigingen'
+    Assert-Test ([IO.File]::Exists($LiteralPath) -and $LiteralPath.EndsWith('-dry-run.csv')) 'bestaand dry-runrapport openen'
+    if ($mock.OpenFails) { throw 'Geen CSV-viewer beschikbaar.' }
+    $mock.Opened += $LiteralPath
+}
+function Read-Host([string]$Prompt,[switch]$AsSecureString) {
+    if ($Prompt -like 'Typ exact IKBENBEWUST*') {
+        if ($Prompt -like '*CSV-rapport*') {
+            Assert-Test ($mock.Opened.Count -gt 0) 'rapport openen vóór bevestiging'
+            if ($mock.AfterReview) { & $mock.AfterReview }
+        }
+        $mock.ConfirmCount++
+        return $mock.ConfirmReply
+    }
+    if (!$AsSecureString) {
+        if (!$mock.Answers.Count) { throw "Onverwachte interactieve vraag: $Prompt" }
+        return $mock.Answers.Dequeue()
+    }
+    if ($Prompt -like 'Client secret*') { return $testSecret }
+    $site = $testCallback
+    $state = $mock.State
+    if ($mock.ReplyMode -eq 'host') { $site = 'https://ander.invalid/exact-oauth-callback' }
+    if ($mock.ReplyMode -eq 'state') { $state = 'andere-sessie' }
+    ConvertTo-SecureString ("${site}?state=$state&code=test%2Bcode") -AsPlainText -Force
+}
+function New-Response([string]$Text,[int]$Status=200) { @{StatusCode=$Status; Content=$Text; Headers=@{}} }
+function New-JsonResponse($Payload) { New-Response (ConvertTo-Json -InputObject @{d=$Payload} -Compress -Depth 6) }
+function Get-TestXml($Query) {
+    $filterId = [int]$Query['Params_AdministrationCode']
+    $records = @(foreach ($n in $mock.Divisions) {
+        if ($filterId -and $n -ne $filterId) { continue }
+        foreach ($u in @($reference,$owner)) {
+            if ($u -eq $owner -and !$mock.Own[$n]) { continue }
+            $name = if ($mock.Names[$n]) { [Security.SecurityElement]::Escape($mock.Names[$n]) } else { "Demo $n" }
+            if ($Query['Params_UserName'] -and $Query['Params_UserName'] -ine "demo-$u") { continue }
+            $until = if ($u -eq $owner) { $mock.OwnEndDates[$n] } else { $mock.EndDates[$n] }
+            $end = if ($until) { '<EndDate>' + $until + '</EndDate>' } else { '' }
+            "<UserAdministration><User ID='{$u}' username='demo-$u'><FullName>Demo $u</FullName></User><Administration code='$n' number='1'><Name>$name</Name></Administration>$end</UserAdministration>"
+        }
+    })
+    $offset = if ($Query['TSPaging']) { [Convert]::ToInt32($Query['TSPaging'].Substring(2),16) } else { 0 }
+    $part = @($records | Select-Object -Skip $offset -First 41)
+    $cursor = '0x{0:X8}' -f ($offset+$part.Count)
+    New-Response "<eExact><UserAdministrations>$($part -join '')</UserAdministrations><Topics><Topic code='UserAdministrations' count='$($part.Count)' pagesize='41' ts_d='$cursor'/></Topics><Messages/></eExact>"
+}
+function Invoke-WebRequest {
+    param([uri]$Uri,$Method,$Headers,$TimeoutSec,$MaximumRedirection,$SkipHttpErrorCheck,$Verbose,$Debug,$Body,$ContentType)
+    $mock.HttpCount++
+    if ($Uri.AbsoluteUri -ceq 'https://start.exactonline.nl/api/oauth2/token') {
+        Assert-Test ($Method -ceq 'POST' -and $ContentType -eq 'application/x-www-form-urlencoded' -and $Headers.Accept -eq 'application/json' -and !$Headers.Authorization -and $MaximumRedirection -eq 0) 'tokenverzoek'
+        Assert-Test ($Body.client_id -eq $registration.ToString() -and $Body.client_secret -ceq $mock.Secret) 'appgegevens'
+        if ($Body.grant_type -eq 'refresh_token') {
+            Assert-Test ($Body.refresh_token -ceq 'test-refresh') 'refresh token'
+        } else {
+            Assert-Test ($Body.grant_type -ceq 'authorization_code' -and $Body.code -ceq 'test+code' -and $Body.redirect_uri -ceq $testCallback) 'autorisatiecode en callback'
+        }
+        switch ($mock.TokenReply) {
+            'invalid_client' { return New-Response '{"error":"invalid_client","error_description":"fictief: test-refresh"}' 401 }
+            'invalid_grant'  { return New-Response '{"error":"invalid_grant","error_description":"test-access"}' 400 }
+            'onvolledig'     { return New-Response '{"access_token":"test-access"}' }
+            'geen JSON'      { return New-Response '<html>test-refresh</html>' 503 }
+            'verbinding'     { throw [System.Net.Http.HttpRequestException]::new('test-access') }
+        }
+        $seconds = if ($mock.RefreshOnce) { $mock.RefreshOnce=$false; '1' } else { '600' }
+        return New-Response (ConvertTo-Json -Compress @{access_token='test-access';refresh_token='test-refresh';expires_in=$seconds})
+    }
+    Assert-Test ($Uri.Host -ceq 'start.exactonline.nl' -and $Headers.Authorization -ceq 'Bearer test-access') 'bestemming of authenticatie'
+    if ($mock.RetryOnce) {
+        $mock.RetryOnce=$false
+        return @{StatusCode=429;Content='';Headers=@{'Retry-After'='1'}}
+    }
+    $p=$Uri.AbsolutePath
+    $q=[Web.HttpUtility]::ParseQueryString($Uri.Query)
+    if ($p -eq '/api/v1/current/Me') {
+        return New-JsonResponse @{results=@(@{UserID=$owner; UserName='test'; FullName='Demo'; CurrentDivision=$mock.Current})}
+    }
+    if ($p -eq '/docs/XMLDownload.aspx') {
+        Assert-Test ($q['_Division_'] -eq '10' -and $q['Topic'] -ceq 'UserAdministrations') 'verkeerde XML-context'
+        if ($mock.XmlDenied) { return New-Response 'Forbidden - User division is not within division scope. Detail: fictief' 403 }
+        return Get-TestXml $q
+    }
+    if ($p -eq '/docs/XMLUpload.aspx') {
+        $grant = [xml][Text.Encoding]::UTF8.GetString($Body)
+        $row = $grant.eExact.UserAdministrations.UserAdministration
+        $n=[int]$row.Administration.GetAttribute('code')
+        Assert-Test ($Method -ceq 'POST' -and $q['_Division_'] -eq '10' -and [guid]$row.User.GetAttribute('ID') -eq $owner -and $n -in $mock.Divisions) 'verkeerde toewijzing'
+        Assert-Test ([string]$row.EndDate -ceq $dateNL) 'einddatum vandaag bij toekenning'
+        $mock.Own[$n]=$true
+        $mock.OwnEndDates[$n] = if (!$mock.WrongGrantDate) { [string]$row.EndDate }
+        $mock.Changes += "Toegang/$n"
+        return New-Response '<eExact><Messages><Message type="2"/></Messages></eExact>'
+    }
+    if ($p -eq '/api/v1/10/system/Divisions') {
+        Assert-Test ($Method -ceq 'GET' -and $q['$select'] -ceq 'Code' -and $q['$filter'] -match '^Code eq (\d+)$') 'gerichte controle van effectieve toegang'
+        $n=[int]($q['$filter'] -replace '^Code eq ','')
+        $rows = @(if ($mock.Inherited[$n] -or ($mock.Own[$n] -and (!$mock.OwnEndDates[$n] -or $mock.OwnEndDates[$n] -ge $dateNL))) { @{Code=$n} })
+        return New-JsonResponse @{results=$rows}
+    }
+    if ($p -notmatch "^/api/v1/(\d+)/financial/Journals(?:\(guid'([0-9a-f-]+)'\))?$") { throw "Onverwachte route $p" }
+    $n=[int]$Matches[1]; $key=$Matches[2]; $j=$mock.Journals[$n]
+    Assert-Test ($mock.Own[$n] -or $mock.Inherited[$n]) "dagboek opgevraagd zonder recht op $n"
+    if ($n -eq $mock.BadSessionDivision) { return New-Response '' 401 }
+    if ($Method -eq 'PUT') {
+        Assert-Test ($j -and $key -eq $j.ID -and $j.Code -ceq '94' -and $j.Description -ceq 'Loonjournaalposten' -and $j.Type -eq 90 -and !$j.IsBlocked) 'schrijfactie buiten het juiste dagboek'
+        Assert-Test ([Text.Encoding]::UTF8.GetString($Body) -ceq '{"AllowVAT":true}') 'een ander veld is meegestuurd'
+        $mock.Changes += "Btw/$n"
+        if (!$mock.HideReadback) { $j.AllowVAT=$true }
+        return New-Response '' 204
+    }
+    Assert-Test ($Method -eq 'GET') 'onbekende HTTP-methode'
+    $mock.Reads += $n
+    if ($key) {
+        Assert-Test ($key -eq $j.ID) 'teruglezen van ander dagboek'
+        if ($mock.Drift) { $j.Description='Artikelen dagboek' }
+        return New-JsonResponse $j
+    }
+    Assert-Test ($q['$filter'] -ceq "Code eq '94'") 'serverfilter dagboekcode'
+    $rows = if ($j) { @($j) } else { @() }
+    return New-JsonResponse @{results=@($rows | Where-Object {$_})}
+}
+function Invoke-Fixture([bool]$R,[bool]$T,[bool]$F,[switch]$DryRun,[string]$CsvPath) {
+    $reportOptions = @{DryRun=$DryRun}
+    if ($CsvPath) { $reportOptions.CsvPath=$CsvPath }
+    & $program -ClientId $registration -ClientSecret $testSecret -RedirectUri $testCallback -OfficeDivision 10 -TestDivision 20 -ReferenceUserId $reference -ReadOnly:$R -TestOnly:$T -FullRun:$F @reportOptions 6>$null
+}
+
+function Test-StandardModes {
+    foreach ($test in @($true,$false)) {
+        foreach ($full in @($false,$true)) {
+            foreach ($ro in @($true,$false)) {
+                Reset-Fixture
+                $expected = if ($test) { @(20) } elseif ($full) { @(1001..1100) } else { @(1001..1005) }
+                $plan = @(Invoke-Fixture $ro $test $full -DryRun)
+                Assert-Test (($plan.Division -join ',') -ceq ($expected -join ',') -and !$mock.Changes.Count -and !$mock.ConfirmCount) 'dry-runbereik, bevestiging of schrijfactie'
+                foreach ($r in $plan) {
+                    Assert-Test ($r.Modus -ceq 'Dry-run') 'dry-run heeft voorrang'
+                    if ($mock.Own[[int]$r.Division]) {
+                        Assert-Test ($r.GeplandeToegangsactie -ceq 'Geen' -and $r.GeplandeBtwActie -ceq 'Aanzetten' -and $false -eq $r.BtwNa) 'plan voor zichtbaar dagboek'
+                    } else {
+                        Assert-Test ($r.GeplandeToegangsactie -ceq 'Toevoegen' -and $r.GeplandeBtwActie -ceq 'Voorwaardelijk na toegang' -and $null -eq $r.BtwNa) 'plan zonder toegang'
+                    }
+                }
+                $report = @(Invoke-Fixture $ro $test $full)
+                Assert-Test (($report.Division -join ',') -ceq ($expected -join ',')) 'bereik, selectievolgorde of maximum'
+                foreach ($target in $mock.Reads) { Assert-Test ($target -in $expected) 'dagboek buiten bereik gelezen' }
+                if ($ro) {
+                    Assert-Test ($mock.Changes.Count -eq 0 -and !$mock.ConfirmCount) 'schrijfactie of bevestiging in alleen-lezen'
+                } else {
+                    Assert-Test ($mock.ConfirmCount -eq 1) 'één bevestiging voor de schrijfrun met parameters'
+                    Assert-Test (@($report | Where-Object BtwNa -eq $true).Count -eq @($expected).Count) 'btw-eindstand'
+                    $count=$mock.Changes.Count
+                    $again=@(Invoke-Fixture $ro $test $full)
+                    Assert-Test ($mock.Changes.Count -eq $count -and $mock.ConfirmCount -eq 2 -and @($again | Where-Object Status -ne 'Stond al aan').Count -eq 0) 'herhaalbaarheid en nieuwe bevestiging'
+                }
+                [pscustomobject]@{ReadOnly=$ro; TestOnly=$test; FullRun=$full; Divisies=$report.Count; Wijzigingen=$mock.Changes.Count}
+            }
+        }
+    }
+    foreach ($case in @('Artikelen dagboek','loonjournaalposten','Loonjournaalposten ','Loonjournaalpost')) {
+        Reset-Fixture; $mock.Journals[20].Description=$case
+        $result=@(Invoke-Fixture $false $true $true)
+        Assert-Test ($result[0].Status -eq 'Code of naam wijkt af' -and !$mock.Changes.Count) "onjuiste naam [$case]"
+    }
+    Reset-Fixture; $mock.Journals[20].Code='93'
+    $result=@(Invoke-Fixture $false $true $false)
+    Assert-Test ($result[0].Status -eq 'Code of naam wijkt af' -and !$mock.Changes.Count) 'andere code'
+    Reset-Fixture; $mock.Journals.Remove(20)
+    $result=@(Invoke-Fixture $false $true $false)
+    Assert-Test ($result[0].Status -eq 'Dagboek 94 ontbreekt' -and !$mock.Changes.Count) 'ontbrekend dagboek'
+    foreach ($case in @('state','host','kantoor','type','geblokkeerd','hernoemd','teruglezing')) {
+        Reset-Fixture
+        switch ($case) {
+            'state'       { $mock.ReplyMode='state' }
+            'host'        { $mock.ReplyMode='host' }
+            'kantoor'     { $mock.Current=999 }
+            'type'        { $mock.Journals[20].Type=12 }
+            'geblokkeerd' { $mock.Journals[20].IsBlocked=$true }
+            'hernoemd'    { $mock.Drift=$true }
+            'teruglezing' { $mock.HideReadback=$true }
+        }
+        $failed=$false
+        try { $null=Invoke-Fixture $false $true $false } catch {
+            $failed=$true
+            if ($case -eq 'kantoor') {
+                Assert-Test ($_.Exception.Message -like '*actieve divisie 999*ingestelde kantoor is 10*' -and $mock.HttpCount -eq 2) 'toon beide divisies en stop na OAuth en current/Me'
+            }
+        }
+        Assert-Test $failed "foutgeval niet gedetecteerd: $case"
+        if ($case -ne 'teruglezing') { Assert-Test (!$mock.Changes.Count) "schrijfactie bij $case" }
+    }
+}
+$dateNL = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([datetime]::UtcNow,'Europe/Amsterdam').ToString('yyyy-MM-dd')
+$tempFolder = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$null = [IO.Directory]::CreateDirectory($tempFolder)
+$scriptDir = Join-Path $tempFolder 'scripts'
+$null = [IO.Directory]::CreateDirectory($scriptDir)
+$program = Join-Path $scriptDir 'Invoke-ExactLoonjournaal.ps1'
+$localSettings = Join-Path $scriptDir '.env'
+[IO.File]::Copy($sourceProgram,$program)
+$planFile = Join-Path $tempFolder 'plan.csv'
+$runFile = Join-Path $tempFolder 'uitvoering.csv'
+$failedFile = Join-Path $tempFolder 'fout.csv'
+$partialFile = Join-Path $tempFolder 'onvolledig.csv'
+$emptyFile = Join-Path $tempFolder 'leeg.csv'
+$sessionFile = Join-Path $tempFolder 'sessie.csv'
+$menuFile = Join-Path $tempFolder 'menu proef.csv'
+Push-Location -LiteralPath $tempFolder
+try {
+    Test-StandardModes
+    foreach ($case in @('invalid_client','invalid_grant','onvolledig','geen JSON','verbinding')) {
+        Reset-Fixture
+        $mock.TokenReply = $case
+        $message = ''
+        try { $null = Invoke-Fixture $true $true $false -CsvPath (Join-Path $tempFolder "oauth-$case.csv") } catch { $message=$_.Exception.Message }
+        $log = [IO.File]::ReadAllText((Join-Path $tempFolder "oauth-$case-acties.csv"))
+        Assert-Test ($mock.HttpCount -eq 1 -and $message -like 'OAuth/authorization_code*' -and "$message$log" -notmatch 'test-access|test-refresh|fictief') 'tokenfout zonder geheimen'
+        $expected = switch ($case) {
+            'invalid_client' { 'HTTP 401.*invalid_client' }
+            'invalid_grant' { 'HTTP 400.*invalid_grant' }
+            'onvolledig' { 'HTTP 200.*JSON-tokenrespons' }
+            'geen JSON' { 'HTTP 503' }
+            'verbinding' { 'Geen HTTP-antwoord' }
+        }
+        Assert-Test ($message -match $expected) "veilige diagnose voor $case"
+    }
+    Reset-Fixture
+    $envFixture = Join-Path $tempFolder 'instellingen.env'
+    $mock.Secret = 'fictief+$&=%#'
+    [IO.File]::WriteAllLines($envFixture,@("exactdev_client_id=$registration","exactdev_client_secret='$($mock.Secret)'","exactdev_redirect_uri=$testCallback",'exactdev_kantoor_administratie_divisiecode=10','exactdev_webhook_secret=ongebruikt'))
+    $mock.RefreshOnce=$true
+    $report = @(& $program -EnvFile $envFixture -TestDivision 20 -ReferenceUserId $reference -CsvPath (Join-Path $tempFolder 'instellingen.csv') -WarningAction Stop 6>$null)
+    $log = @(Import-Csv -LiteralPath (Join-Path $tempFolder 'instellingen-acties.csv') -Delimiter ';')
+    Assert-Test ($report.Count -eq 1 -and $report[0].Modus -eq 'Alleen-lezen' -and @($log | Where-Object { $_.Onderdeel -eq 'OAuth/refresh_token' -and $_.HTTP -eq '200' }).Count -eq 1) 'instellingenbestand, refresh en CSV zonder waarschuwingen'
+    Assert-Test ([IO.File]::ReadAllText((Join-Path $tempFolder 'instellingen-acties.csv')) -notmatch 'fictief|ongebruikt') 'geen instellingen of sleutels in het actielog'
+    [IO.File]::WriteAllLines($envFixture,@("EXACT_CLIENT_ID=$registration","EXACT_CLIENT_SECRET='$($mock.Secret)'","EXACT_REDIRECT_URI=$testCallback",'EXACT_OFFICE_DIVISION=10'))
+    $report = @(& $program -EnvFile $envFixture -TestDivision 20 -ReferenceUserId $reference -CsvPath 'neutrale-instellingen.csv' 6>$null)
+    Assert-Test ($report.Count -eq 1 -and $report[0].Kantoor -eq 10) 'generieke instellingen en geregistreerde callback'
+    [IO.File]::Copy($envFixture,$localSettings)
+    $report = @(& $program -TestDivision 20 -ReferenceUserId $reference -CsvPath 'automatische-instellingen.csv' 6>$null)
+    Assert-Test ($report.Count -eq 1 -and $report[0].Kantoor -eq 10) 'automatische .env naast het script vanuit een andere werkmap'
+    [IO.File]::WriteAllText($localSettings,'EXACT_REDIRECT_URI=http://onbruikbaar.invalid/')
+    $report = @(& $program -EnvFile $envFixture -TestDivision 20 -ReferenceUserId $reference -CsvPath 'expliciet-bestand.csv' 6>$null)
+    Assert-Test ($report.Count -eq 1) 'expliciet bestand vervangt de lokale .env'
+    Reset-Fixture
+    foreach ($invalid in @('http://kantoor.example.invalid/cb','https://naam@kantoor.example.invalid/cb','https://kantoor.example.invalid/cb?code=test','https://kantoor.example.invalid/cb#fragment')) {
+        $rejected=$false
+        try { $null = & $program -RedirectUri $invalid -TestOnly -ReadOnly 6>$null } catch { $rejected=$_.Exception.Message -like '*geregistreerde HTTPS-callback*' }
+        Assert-Test ($rejected -and $mock.HttpCount -eq 0) 'ongeldige callback afwijzen voor OAuth'
+    }
+    [IO.File]::Copy((Join-Path $PSScriptRoot '.env.example'),$localSettings,$true)
+    Reset-Fixture
+    $mock.XmlDenied=$true
+    $message=''
+    try { $null = Invoke-Fixture $true $true $false -CsvPath (Join-Path $tempFolder 'xml-403.csv') } catch { $message=$_.Exception.Message }
+    $log=[IO.File]::ReadAllText((Join-Path $tempFolder 'xml-403-acties.csv'))
+    Assert-Test ($message -match 'HTTP 403.*UserAdministrations.*buiten appmachtiging' -and "$message$log" -notmatch 'Detail: fictief' -and !$mock.Reads.Count) 'XML-weigering na geldige OAuth zonder dagboekaanroep'
+    # Zonder parameters: standaardkeuzes, invoercontrole en genummerde referentiegebruiker.
+    Reset-Fixture
+    foreach ($answer in @($testCallback,'5','','','','ongeldig',$registration.ToString(),'0','10','20','','0','2')) { $mock.Answers.Enqueue($answer) }
+    $report = @(& $program 6>$null)
+    Assert-Test ($report.Count -eq 1 -and $report[0].Division -eq 20 -and $report[0].Modus -ceq 'Alleen-lezen' -and $report[0].Referentiegebruiker -eq $reference -and !$mock.ConfirmCount -and !$mock.Changes.Count -and !$mock.Answers.Count) 'standaardmenu, invoercontrole en gebruikerskeuze'
+
+    $settings = @{ClientId=$registration; ClientSecret=$testSecret; RedirectUri=$testCallback; OfficeDivision=10; TestDivision=20; ReferenceUserId=$reference}
+    $chooseUser = $settings.Clone()
+    $chooseUser.Remove('ReferenceUserId')
+    Reset-Fixture
+    $mock.Answers.Enqueue("demo-$reference")
+    $typed = @(& $program @chooseUser -Menu -TargetDivision 1001 -ReadOnly -CsvPath 'inlognaam.csv' 6>$null)
+    Assert-Test ($typed.Count -eq 1 -and $typed[0].Referentiegebruiker -eq $reference -and $typed[0].Toegang -eq 'Aanwezig' -and !$mock.Answers.Count) 'exacte getypte inlognaam bepaalt het bereik en behoudt bestaande toegang'
+    foreach ($userChoice in @('onbekend','demo-*')) {
+        $failed=$false
+        try { $null = & $program @chooseUser -ReferenceUser $userChoice -TargetDivision 20 -ReadOnly:$false 6>$null } catch { $failed=$_.Exception.Message -like '*geen unieke*' }
+        Assert-Test ($failed -and !$mock.ConfirmCount -and !$mock.Changes.Count) 'onbekende of gedeeltelijke inlognaam selecteert niemand'
+    }
+    Reset-Fixture
+    $mock.WrongGrantDate=$true
+    $failed=$false
+    try { $null = & $program @chooseUser -ReferenceUser "demo-$reference" -TargetDivision 1002 -ReadOnly:$false -CsvPath 'einddatum-geweigerd.csv' 6>$null } catch { $failed=$_.Exception.Message -like '*tijdelijke toekenning*' }
+    $badGrant = @(Import-Csv 'einddatum-geweigerd.csv' -Delimiter ';')
+    Assert-Test ($failed -and $badGrant[0].Status -ceq 'Fout' -and ($mock.Changes -join ',') -ceq 'Toegang/1002' -and !$mock.Reads.Count) 'ontbrekende einddatum na toekenning stopt voor dagboekcontrole en volgende divisies'
+    Reset-Fixture
+    $mock.Inherited[1002]=$true
+    $viaOtherAccess=@(& $program @settings -TargetDivision 1002 -ReadOnly:$false 6>$null)
+    Assert-Test (($mock.Changes -join ',') -ceq 'Btw/1002' -and $viaOtherAccess[0].VerloopToegang -eq 'Bestaande toegang behouden' -and !$viaOtherAccess[0].EinddatumToeTeKennenToegang) 'effectieve toegang via REST blijft behouden zonder XML-toewijzing'
+    Reset-Fixture
+    $mock.OwnEndDates[1001]='2099-12-30'
+    $existing=@(& $program @chooseUser -ReferenceUser $reference.ToString() -TargetDivision 1001 -ReadOnly:$false 6>$null)
+    Assert-Test (($mock.Changes -join ',') -ceq 'Btw/1001' -and $existing[0].Referentiegebruiker -eq $reference -and $mock.OwnEndDates[1001] -eq '2099-12-30') 'bestaande einddatum behouden bij getypte GUID'
+    Reset-Fixture
+    $mock.OwnEndDates[1001]='2000-01-01'
+    $renewed=@(& $program @settings -TargetDivision 1001 -ReadOnly:$false 6>$null)
+    Assert-Test (($mock.Changes -join ',') -ceq 'Toegang/1001,Btw/1001' -and $renewed[0].EinddatumToeTeKennenToegang -ceq $dateNL -and $mock.OwnEndDates[1001] -ceq $dateNL) 'verstreken toegang opnieuw begrensd tot vandaag'
+    Reset-Fixture
+    $targetFile = Join-Path $tempFolder 'gerichte-run.csv'
+    # Alle XML-rijen hebben administratienummer 1. Alleen de technische divisie bepaalt het doel.
+    foreach ($answer in @('4','1098','3',$targetFile)) { $mock.Answers.Enqueue($answer) }
+    $report = @(& $program @settings -Menu 6>$null)
+    Assert-Test ($report.Count -eq 1 -and $report[0].Division -eq 1098 -and ($mock.Changes -join ',') -ceq 'Toegang/1098,Btw/1098') 'gerichte productieschrijfrun op één unieke technische divisie buiten de eerste vijf'
+    $targetPlan = @(Import-Csv -LiteralPath $mock.Opened[0] -Delimiter ';')
+    Assert-Test ($mock.ConfirmCount -eq 1 -and $targetPlan.Count -eq 1 -and $targetPlan[0].Division -eq 1098 -and $targetPlan[0].Modus -eq 'Dry-run') 'juiste productieplan geopend en bevestigd'
+    $auditFile = Join-Path $tempFolder 'gerichte-run-acties.csv'
+    $audit = @(Import-Csv -LiteralPath $auditFile -Delimiter ';')
+    $requests = @($audit | Where-Object Methode -in 'GET','PUT','POST')
+    Assert-Test ($mock.HttpCount -eq @($requests | Where-Object Status -eq 'Gestart').Count -and $requests.Count -eq (2 * $mock.HttpCount)) 'start en resultaat voor iedere netwerkpoging'
+    foreach ($pair in ($requests | Group-Object ActieId)) {
+        Assert-Test ($pair.Count -eq 2 -and $pair.Group[0].Status -ceq 'Gestart' -and $pair.Group[1].Status -ne 'Gestart') 'koppeling van poging aan resultaat'
+    }
+    $approval = @($audit | Where-Object Status -eq 'CSV goedgekeurd')
+    Assert-Test ($approval.Count -eq 1 -and $approval[0].Onderdeel -eq (Get-FileHash -LiteralPath $mock.Opened[0]).Hash) 'goedkeuring is gekoppeld aan de beoordeelde bestandsinhoud'
+    $writes = @($requests | Where-Object { $_.Methode -in 'POST','PUT' -and $_.Onderdeel -notlike 'OAuth/*' -and $_.Status -eq 'Gestart' })
+    Assert-Test ($writes.Count -eq 2 -and $audit.IndexOf($approval[0]) -lt $audit.IndexOf($writes[0]) -and @($writes | Where-Object Fase -ne 'Uitvoering').Count -eq 0) 'eerste schrijfactie na de CSV-goedkeuring'
+    Assert-Test ([IO.File]::ReadAllText($auditFile) -notmatch 'test-access|test-refresh|test%2Bcode|fictief|Bearer') 'actielog bevat geen OAuth-geheimen'
+
+    foreach ($case in @('onbekende divisie','kantoor','strijdig testbereik','openen mislukt','plan overschreven','nieuw dagboek','andere einddatum','nieuw recht')) {
+        Reset-Fixture
+        $extra = @{TargetDivision=1001;ReadOnly=$false}
+        switch ($case) {
+            'onbekende divisie'     { $extra.TargetDivision=9999 }
+            'kantoor'              { $extra.TargetDivision=10 }
+            'strijdig testbereik'  { $extra.TestOnly=$true }
+            'openen mislukt'       { $mock.OpenFails=$true }
+            'plan overschreven'    { $mock.AfterReview={ [IO.File]::WriteAllText($mock.Opened[-1],'ander plan') } }
+            'nieuw dagboek'        { $mock.AfterReview={ $mock.Journals[1001].ID=[guid]::NewGuid().ToString() } }
+            'andere einddatum'     { $extra.TargetDivision=1002; $mock.AfterReview={ $mock.EndDates[1002]='2098-01-01' } }
+            'nieuw recht'          { $mock.AfterReview={ $mock.Own.Remove(1001) } }
+        }
+        $failed=$false
+        try { $null = & $program @settings @extra 6>$null } catch { $failed=$true }
+        Assert-Test ($failed -and !$mock.Changes.Count) "productieblokkade bij $case"
+        if ($case -eq 'openen mislukt') { Assert-Test (!$mock.ConfirmCount) 'geen akkoordvraag wanneer CSV niet opent' }
+    }
+    Reset-Fixture
+    $mock.RetryOnce=$true
+    $report = @(& $program @settings -TargetDivision 20 -ReadOnly:$false -CsvPath (Join-Path $tempFolder 'retry.csv') 6>$null)
+    Assert-Test ($report.Count -eq 1 -and $report[0].Division -eq 20 -and !$mock.Opened.Count -and $mock.ConfirmCount -eq 1) 'gerichte testschrijfrun'
+    $retryLog = @(Import-Csv -LiteralPath (Join-Path $tempFolder 'retry-acties.csv') -Delimiter ';')
+    $me = @($retryLog | Where-Object Onderdeel -eq '/api/v1/current/Me')
+    Assert-Test (@($me | Where-Object Status -eq 'Gestart').Count -eq 2 -and ($me.HTTP -join ',') -ceq ',429,,200') 'tijdelijke fout en herhaalde leesactie afzonderlijk gelogd'
+    Reset-Fixture
+    foreach ($answer in @('2','2',$menuFile)) { $mock.Answers.Enqueue($answer) }
+    $report = @(& $program @settings -Menu 6>$null)
+    $csv = @(Import-Csv -LiteralPath $menuFile -Delimiter ';')
+    Assert-Test ($report.Count -eq 5 -and $csv.Count -eq 5 -and $csv[0].Modus -ceq 'Dry-run' -and !$mock.ConfirmCount -and !$mock.Changes.Count) 'menu voor dry-run op vijf met CSV'
+    Reset-Fixture
+    foreach ($answer in @('3','1','')) { $mock.Answers.Enqueue($answer) }
+    $report = @(& $program @settings -Menu 6>$null)
+    $generatedMenuFile = (Get-ChildItem -LiteralPath $tempFolder -Filter "btw-94-*-$($report[0].RunId.ToString('N').Substring(0,8)).csv" -File).FullName
+    Assert-Test ($report.Count -eq 100 -and !$mock.ConfirmCount -and [IO.File]::Exists($generatedMenuFile)) 'menu voor volledig bereik en voorgestelde CSV-naam'
+
+    Reset-Fixture
+    foreach ($answer in @('1','3','')) { $mock.Answers.Enqueue($answer) }
+    $report = @(& $program @settings -Menu 6>$null)
+    Assert-Test ($mock.ConfirmCount -eq 1 -and ($mock.Changes -join ',') -ceq 'Btw/20' -and $report[0].Modus -ceq 'Uitvoering') 'bevestigde uitvoering via menu'
+
+    foreach ($reply in @('','ikbenbewust','IKBENBEWUST ','ja')) {
+        Reset-Fixture
+        $mock.ConfirmReply=$reply
+        $aborted=$false
+        $cancelFile = Join-Path $tempFolder ("afbreken-" + [guid]::NewGuid() + ".csv")
+        try { $null = & $program @settings -Menu -TestOnly:$false -ReadOnly:$false -CsvPath $cancelFile 6>$null } catch { $aborted=$_.Exception.Message -like 'Schrijfrun geannuleerd*' }
+        Assert-Test ($aborted -and $mock.ConfirmCount -eq 1 -and !$mock.Changes.Count -and $mock.Opened.Count -eq 1 -and @(Import-Csv $cancelFile -Delimiter ';').Count -eq 0) 'afgebroken na beoordeling en vóór schrijven bij onjuiste bevestiging'
+    }
+
+    Reset-Fixture
+    $mock.Names[1001] = "Cliënt; `"Noord`"`nBV"
+    $mock.Names[1003] = '=voorbeeld'
+    $mock.EndDates[1002] = '2099-12-31'
+    $mock.Journals[1003].AllowVAT = $true
+    $mock.Journals[1004].Description = 'Ander dagboek'
+    $mock.Journals.Remove(1005)
+    $plan = @(Invoke-Fixture $false $false $false -DryRun -CsvPath $planFile)
+    $csv = @(Import-Csv -LiteralPath $planFile -Delimiter ';')
+    Assert-Test (!$mock.Changes.Count -and $csv.Count -eq 5) 'vijf CSV-planregels zonder wijzigingen'
+    Assert-Test (($csv.Division -join ',') -ceq ($plan.Division -join ',')) 'CSV- en schermselectie'
+    Assert-Test ($csv[0].Administratie -ceq $mock.Names[1001] -and $csv[2].Administratie -ceq "'=voorbeeld" -and $plan[2].Administratie -ceq '=voorbeeld') 'CSV-codering, aanhalingstekens, regeleinden en formulebescherming'
+    Assert-Test (([IO.File]::ReadAllBytes($planFile)[0..2] -join ',') -eq '239,187,191') 'UTF-8 BOM'
+    Assert-Test ($csv[0].BtwNa -eq 'False' -and $csv[1].BtwNa -ceq '' -and $csv[1].EinddatumToeTeKennenToegang -ceq $dateNL -and $csv[1].EinddatumReferentietoegang -ceq '2099-12-31') 'btw-eindstand en tijdelijke einddatum onafhankelijk van de bron'
+    Assert-Test ($csv[2].GeplandeBtwActie -ceq 'Geen' -and $csv[4].Status -ceq 'Dagboek 94 ontbreekt') 'bestaand vinkje en ontbrekend dagboek'
+    $original = [IO.File]::ReadAllText($planFile)
+    $failed = $false
+    try { $null=Invoke-Fixture $false $false $false -CsvPath $planFile } catch { $failed=$true }
+    Assert-Test ($failed -and !$mock.Changes.Count -and [IO.File]::ReadAllText($planFile) -ceq $original) 'bestaand rapport blijft intact en uitvoering stopt vóór verwerking'
+
+    $run = @(Invoke-Fixture $false $false $false -CsvPath $runFile)
+    $liveCsv = @(Import-Csv -LiteralPath $runFile -Delimiter ';')
+    Assert-Test (($mock.Changes -join ',') -ceq 'Btw/1001,Toegang/1002,Btw/1002,Toegang/1004') 'werkelijke acties na hetzelfde plan'
+    Assert-Test ($liveCsv.Count -eq $plan.Count -and $liveCsv[0].BtwNa -eq 'True' -and $liveCsv[0].Status -ceq $run[0].Status) 'uitvoeringsrapport'
+    Assert-Test ($csv[1].GeplandeBtwActie -ceq $csv[3].GeplandeBtwActie -and $liveCsv[1].GeplandeBtwActie -ceq 'Aanzetten' -and $liveCsv[3].GeplandeBtwActie -ceq 'Geen') 'voorwaardelijke btw-acties na toekenning'
+
+    Reset-Fixture
+    $mock.Journals[1003].IsBlocked=$true
+    $failed=$false
+    try { $null=Invoke-Fixture $false $false $false -DryRun -CsvPath $partialFile } catch { $failed=$true }
+    $csv = @(Import-Csv -LiteralPath $partialFile -Delimiter ';')
+    Assert-Test ($failed -and $csv.Count -eq 5 -and $csv[2].Status -ceq 'Fout' -and $csv[2].Fout -and !$mock.Changes.Count) 'dry-run rapporteert alle divisies en meldt onvolledige controle'
+    $failed=$false
+    try { $null=Invoke-Fixture $false $false $false -CsvPath $failedFile } catch { $failed=$true }
+    $csv = @(Import-Csv -LiteralPath $failedFile -Delimiter ';')
+    $failedPlan = @(Import-Csv -LiteralPath (Join-Path $tempFolder 'fout-dry-run.csv') -Delimiter ';')
+    Assert-Test ($failed -and !$csv.Count -and !$mock.Changes.Count -and !$mock.Opened.Count -and !$mock.ConfirmCount -and $failedPlan[2].Status -ceq 'Fout') 'onvolledig productieplan blokkeert alle schrijfacties'
+
+    Reset-Fixture
+    $mock.BadSessionDivision=1003
+    $failed=$false
+    try { $null=Invoke-Fixture $false $false $false -DryRun -CsvPath $sessionFile } catch { $failed=$true }
+    $csv = @(Import-Csv -LiteralPath $sessionFile -Delimiter ';')
+    Assert-Test ($failed -and $csv.Count -eq 3 -and $csv[2].Fout -match '401' -and !$mock.Changes.Count) 'dry-run stopt bij verlopen sessie en bewaart de gerapporteerde rijen'
+
+    Reset-Fixture
+    $mock.Drift=$true
+    $failed=$false
+    try { $null=Invoke-Fixture $false $true $true -DryRun } catch { $failed=$true }
+    Assert-Test ($failed -and !$mock.Changes.Count -and $mock.Reads.Count -eq 2) 'dry-run detecteert hernoemen tijdens de tweede dagboekcontrole'
+
+    Reset-Fixture
+    $mock.Divisions=@(10,20)
+    $empty=@(Invoke-Fixture $true $false $true -CsvPath $emptyFile)
+    $lines=[IO.File]::ReadAllLines($emptyFile)
+    Assert-Test ($empty.Count -eq 0 -and $lines.Length -eq 1 -and $lines[0] -match '"GeplandeBtwActie"') 'lege selectie heeft een CSV-kopregel'
+} finally {
+    Pop-Location
+    if ($envFixture) { [IO.File]::Delete($envFixture) }
+    [IO.File]::Delete($localSettings)
+    [IO.File]::Delete($program)
+    [IO.Directory]::Delete($scriptDir)
+    foreach ($file in [IO.Directory]::EnumerateFiles($tempFolder,'*.csv')) { [IO.File]::Delete($file) }
+    [IO.Directory]::Delete($tempFolder)
+}
+Write-Host 'Geslaagd: gerichte runs op divisie, verplichte actielogs, CSV-beoordeling voor productie, keuzemenu, zestien moduscombinaties, 100 fictieve klantadministraties, herhaalruns en foutgevallen.'

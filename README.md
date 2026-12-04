@@ -1,0 +1,68 @@
+# Exact Online loonjournaal
+
+Controleer in meerdere Exact Online-administraties of btw is toegestaan op memoriaaldagboek **94 – Loonjournaalposten**. Het PowerShell-script kan het vinkje aanzetten als code en naam exact overeenkomen, het dagboek ongeblokkeerd is en btw nog uitstaat.
+
+## Probeer de lokale zelftest
+
+Gebruik PowerShell 7.2 of hoger. De zelftest voert het script uit met fictieve HTTP-antwoorden voor onder meer honderd klantadministraties. Je hebt hiervoor geen Exact-account nodig.
+
+```powershell
+pwsh -NoProfile -File ./Test-ExactLoonjournaal.ps1
+```
+
+## Verbind met Exact Online Nederland
+
+1. Meld je met een bevoegde gebruiker aan bij de kantooradministratie. Open via de administratienaam **Import/Export → Overige → Appregistraties → Nieuw**. Registreer een interne app en bewaar de Client ID en het client secret. [Exact Online Developer](https://www.exact.com/nl/app-store/developer)
+2. Registreer een HTTPS-callback op een domein dat je beheert. Het script gebruikt de standaard HTTPS-poort en verwacht een URL zonder query of fragment. Een eigen pad dat een 404 geeft werkt als de volledige terugkeer-URL in de adresbalk blijft staan. De website ontvangt de eenmalige OAuth-code in de querystring. Houd die buiten toegangslogs en analytics. [Exact over OAuth-toestemming](https://support.exactonline.com/community/s/article/All-All-DNO-Content-oauth-eol-oauth-devstep2?language=en_GB)
+3. Gebruik een uitvoerende gebruiker die administratietoegang en dagboeken mag bekijken. Een schrijfrun vereist ook de bevoegdheid om eigen administratietoegang toe te kennen en dagboeken te onderhouden. Geef de app toegang tot de gekozen administraties en waar nodig de datascope **Financial generalledgers**. [Exact over dagboeken](https://start.exactonline.nl/docs/HlpRestAPIResourcesDetails.aspx?name=financialJournals)
+4. Open je kantooradministratie in Exact. De technische divisiecode staat in de URL achter `_Division_=`. Kies daarnaast een aparte testadministratie. Gebruik voor alle selectie de technische divisiecode.
+
+## Start een alleen-lezen proef
+
+```powershell
+.\Invoke-ExactLoonjournaal.ps1 -Menu -ReadOnly -TestOnly
+```
+
+PowerShell vraagt de ontbrekende appgegevens en divisiecodes. Meld je in de browser aan als de uitvoerende gebruiker. Kopieer de volledige terugkeer-URL uit de adresbalk en plak die in de afgeschermde prompt. Kies vervolgens de **referentiegebruiker** met diens exacte Exact-inlognaam, UserID of via de getoonde lijst. Zijn of haar administraties bepalen het bereik.
+
+De release-ZIP bevat een lege `.env`. Bij een Git-clone kun je `.env.example` naast het script kopiëren naar `.env`. Het script zoekt daar automatisch, ook als je vanuit een andere werkmap start. Vul de waarden in die je wilt bewaren. Bij een lege `EXACT_REDIRECT_URI` vraagt PowerShell naar de callback-URL van jouw app. Een leeg `EXACT_CLIENT_SECRET` wordt afgeschermd opgevraagd.
+
+```dotenv
+EXACT_CLIENT_ID=<client-id>
+EXACT_REDIRECT_URI=https://kantoor.example.invalid/exact-oauth-callback
+EXACT_OFFICE_DIVISION=<technische-divisiecode-kantoor>
+```
+
+```powershell
+.\Invoke-ExactLoonjournaal.ps1 -Menu
+```
+
+Met `-EnvFile` kies je eventueel een ander bestand voor een tweede omgeving. Dat vervangt de automatische bestandskeuze. Expliciete parameters zoals `-RedirectUri` hebben voorrang op bestandswaarden. De OAuth-tokens blijven in het procesgeheugen.
+
+## Bereik en wijzigingen
+
+| Keuze | Werking |
+|---|---|
+| Alleen lezen | Leest toegangsrechten en bereikbare dagboeken. Bij ontbrekende toegang blijft de btw-stand onbekend. |
+| Dry-run | Maakt een CSV met geplande acties per divisie. Als toegang ontbreekt, is een mogelijke btw-wijziging voorwaardelijk. |
+| Uitvoeren | Controleert de actuele toewijzingen en vraagt om `IKBENBEWUST`. Bij productie wordt eerst het nieuwe dry-runrapport opgeslagen en geopend. De bevestiging geldt voor dat plan. |
+| Test, pilot of volledig | Kies één testdivisie, de eerste vijf geselecteerde klantdivisies of alle geselecteerde klantdivisies. Kantoor en testdivisie vallen buiten de productiecollectie. |
+| Gerichte run | Met `-TargetDivision` selecteer je één technische divisie binnen de rechten van de referentiegebruiker. |
+
+Het script haalt administratietoewijzingen op via de XML-API en het dagboek via de REST-API. Bij ontbrekende eigen toegang vraagt een schrijfrun toegang aan tot en met de huidige Nederlandse kalenderdag. Vóór de dagboekactie moet Exact de gevraagde einddatum teruggeven. Een bestaand toegangsrecht behoudt zijn looptijd. Het script controleert de dagboekidentiteit opnieuw vóór het schrijven en leest de btw-stand na afloop terug.
+
+Elke run maakt een resultaat-CSV en een apart actielog. Bewaar deze lokaal. Ze kunnen administratienamen, divisiecodes en gebruikers-ID's bevatten. Bij een fout na een toegangsaanvraag laat het actielog zien voor welke divisie en einddatum een toewijzing is aangevraagd.
+
+## Teststatus
+
+De zelftest bestrijkt selectie, bevestiging, logging, tijdelijke toegang en foutafhandeling. Een volledige live proef van tijdelijke toegang, btw-wijziging en het latere verlopen van de toegang staat nog open. Valideer deze stappen in een eigen testadministratie vóór productiegebruik.
+
+## Een release maken
+
+Draai de zelftest op de te taggen commit. Bouw de distributie-ZIP met hetzelfde versienummer dat je voor de Git-tag gebruikt:
+
+```powershell
+.\New-ReleaseArchive.ps1 -Version 0.1.0-beta.1
+```
+
+Koppel de GitHub Release aan de tag `v0.1.0-beta.1` en voeg de gegenereerde ZIP als releasebestand toe. Een bestaande versie-ZIP kan niet worden overschreven. De meegeleverde `.env` komt altijd uit het lege sjabloon. Bewaar bij het installeren van een volgende release je lokale instellingen.
