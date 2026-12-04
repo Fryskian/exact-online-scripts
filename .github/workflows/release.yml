@@ -45,6 +45,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $tag = "v$env:RELEASE_VERSION"
           $downloads = @(
+              @{ Path = 'plakken/Inventarisatie-plakken.ps1'; Type = 'application/octet-stream' }
+              @{ Path = 'plakken/Btw-wijzigen-plakken.ps1'; Type = 'application/octet-stream' }
               @{ Path = (Join-Path $env:RUNNER_TEMP 'exact-release/Inventarisatie-plakken.txt'); Type = 'text/plain; charset=utf-8' }
               @{ Path = (Join-Path $env:RUNNER_TEMP 'exact-release/Btw-wijzigen-plakken.txt'); Type = 'text/plain; charset=utf-8' }
               @{ Path = 'Export-ExactDagboek94.ps1'; Type = 'application/octet-stream' }
@@ -78,7 +80,7 @@ jobs:
               name = "Loonjournaal 94 · $tag"
               draft = $true
               prerelease = $prerelease
-              body = "Kopieer de volledige inhoud van Inventarisatie-plakken.txt of Btw-wijzigen-plakken.txt naar PowerShell 7.2 of hoger en druk op Enter. Het menu opent vanzelf. De twee .ps1-bestanden zijn beschikbaar voor gebruik met parameters. De ZIP bevat ook de plakteksten, handleiding en een lege .env."
+              body = "Open de [PowerShell-plakversies op GitHub](https://github.com/$repo/tree/$tag/plakken). Kopieer de code van het gewenste bestand, plak die in PowerShell 7.2 of hoger en druk op Enter. Het menu opent vanzelf."
           }
           if (!$release) {
               $release = Invoke-RestMethod "$base/releases" -Headers $headers -Method Post -ContentType 'application/json' -Body ($metadata | ConvertTo-Json)

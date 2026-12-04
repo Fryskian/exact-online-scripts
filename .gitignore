@@ -10,6 +10,10 @@
 !/Invoke-ExactLoonjournaal.ps1
 !/New-ReleaseArchive.ps1
 !/Test-ExactLoonjournaal.ps1
+!/plakken/
+/plakken/*
+!/plakken/Inventarisatie-plakken.ps1
+!/plakken/Btw-wijzigen-plakken.ps1
 !/.github/
 /.github/*
 !/.github/workflows/

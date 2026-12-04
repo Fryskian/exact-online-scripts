@@ -2,10 +2,10 @@
 
 ## Rechtstreeks plakken in PowerShell
 
-Open de gewenste `.txt` uit de GitHub-release in Kladblok. Kopieer de **hele tekst** met Ctrl+A en Ctrl+C. Open PowerShell 7.2 of hoger in de map met je werklijst, plak met Ctrl+V en druk op Enter. Het menu opent vanzelf. Een eventuele `.env` wordt uit de huidige map gelezen. Ontbrekende appgegevens kun je in het venster invullen. [Downloads op GitHub](https://github.com/Fryskian/exact-online-scripts/releases)
+Open hieronder het gewenste PowerShell-bestand op GitHub. Klik boven de code op **Copy raw file** (het kopieerpictogram naast **Raw**). Plak de code in PowerShell 7.2 of hoger in de map met je werklijst en druk op Enter. Het menu opent vanzelf. Een eventuele `.env` wordt uit de huidige map gelezen. Ontbrekende appgegevens kun je in het venster invullen.
 
-1. **Inventarisatie-plakken.txt** — kies **1. Divisies uit een CSV-werklijst** en geef het pad naar je bestaande CSV. Kies **Opnieuw inloggen bij Exact** als de getoonde opgeslagen aanmelding van de vorige gebruiker is. Na de inventarisatie staat het pad naar de nieuwe resultaat-CSV in het venster.
-2. **Btw-wijzigen-plakken.txt** — plak deze tekst op dezelfde manier en geef het pad naar de nieuwe resultaat-CSV. Kies het bereik (eerste vijf, alle divisies of één divisie) en daarna alleen dry-run of uitvoeren. Bij uitvoeren opent eerst het dry-runrapport. Controleer het en typ `IKBENBEWUST` om de geplande wijzigingen vrij te geven.
+1. **Inventariseren.** Kies **1. Divisies uit een CSV-werklijst** en geef het pad naar je bestaande CSV. Kies **Opnieuw inloggen bij Exact** als de opgeslagen aanmelding van de vorige gebruiker is. PowerShell toont het pad naar de resultaat-CSV. [Inventarisatie-plakken.ps1](plakken/Inventarisatie-plakken.ps1)
+2. **Btw aanzetten.** Geef het pad naar de resultaat-CSV. Kies het bereik (eerste vijf, alle divisies of één divisie) en daarna alleen dry-run of uitvoeren. Bij uitvoeren opent eerst het dry-runrapport. Controleer het en typ `IKBENBEWUST` om de geplande wijzigingen vrij te geven. [Btw-wijzigen-plakken.ps1](plakken/Btw-wijzigen-plakken.ps1)
 
 ## Inventariseer dagboek 94 in alle zichtbare administraties
 

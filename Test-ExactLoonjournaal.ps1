@@ -320,9 +320,14 @@ function Test-PastedCommands {
         $archive = [IO.Compression.ZipFile]::OpenRead($zip)
         $commands = @{}
         try {
-            foreach ($name in 'Inventarisatie-plakken.txt','Btw-wijzigen-plakken.txt') {
-                $reader = [IO.StreamReader]::new($archive.GetEntry($name).Open())
-                try { $commands[$name] = [scriptblock]::Create($reader.ReadToEnd()) } finally { $reader.Dispose() }
+            foreach ($name in 'Inventarisatie-plakken','Btw-wijzigen-plakken') {
+                $reader = [IO.StreamReader]::new($archive.GetEntry("$name.txt").Open())
+                try { $expected = $reader.ReadToEnd() } finally { $reader.Dispose() }
+                $path = "plakken/$name.ps1"
+                $content = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $path)).ReplaceLineEndings("`n")
+                Assert-Test ($content -ceq $expected) "Werk $path bij met de inhoud van $name.txt uit de release-ZIP."
+                Assert-Test ($null -ne $archive.GetEntry($path)) "$path in de release-ZIP"
+                $commands[$name] = [scriptblock]::Create($content)
             }
         } finally { $archive.Dispose() }
 
@@ -334,7 +339,7 @@ function Test-PastedCommands {
         [IO.File]::WriteAllLines((Join-Path $pasteDir 'mijn werklijst.csv'),@('Divisiecode','1003','10','1003'))
         $mock.Answers.Enqueue('')
         $mock.Answers.Enqueue('mijn werklijst.csv')
-        & ($commands['Inventarisatie-plakken.txt']) 6>$null
+        & ($commands['Inventarisatie-plakken']) 6>$null
         $report = @(Get-ChildItem 'btw-94-*.csv' | Where-Object Name -NotLike '*-acties.csv')
         Assert-Test ($report.Count -eq 1 -and $mock.Answers.Count -eq 0 -and !$mock.Changes.Count) 'geplakte inventarisatie start direct het werklijstmenu'
         $rows = @(Import-Csv $report[0].FullName -Delimiter ';')
@@ -343,7 +348,7 @@ function Test-PastedCommands {
         $mock.Inventory = $false
         foreach ($modeChoice in '1','2') {
             foreach ($answer in @($report[0].FullName,'1',$modeChoice)) { $mock.Answers.Enqueue($answer) }
-            & ($commands['Btw-wijzigen-plakken.txt']) 6>$null
+            & ($commands['Btw-wijzigen-plakken']) 6>$null
             Assert-Test ($mock.Answers.Count -eq 0) 'geplakte btw-actie gebruikt de interactieve bestands-, bereik- en moduskeuze'
             if ($modeChoice -eq '1') { Assert-Test (!$mock.ConfirmCount -and !$mock.Changes.Count) 'geplakte dry-run schrijft niets' }
         }
