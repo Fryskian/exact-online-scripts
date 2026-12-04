@@ -7,6 +7,14 @@ Open hieronder het gewenste PowerShell-bestand op GitHub. Klik boven de code op 
 1. **Inventariseren.** Kies **1. Divisies uit een CSV-werklijst** en geef het pad naar je bestaande CSV. Kies **Opnieuw inloggen bij Exact** als de opgeslagen aanmelding van de vorige gebruiker is. PowerShell toont het pad naar de resultaat-CSV. [Inventarisatie-plakken.ps1](plakken/Inventarisatie-plakken.ps1)
 2. **Btw aanzetten.** Geef het pad naar de resultaat-CSV. Kies het bereik (eerste vijf, alle divisies of één divisie) en daarna alleen dry-run of uitvoeren. Bij uitvoeren opent eerst het dry-runrapport. Controleer het en typ `IKBENBEWUST` om de geplande wijzigingen vrij te geven. [Btw-wijzigen-plakken.ps1](plakken/Btw-wijzigen-plakken.ps1)
 
+## Btw aanzetten op zes volledige dagboeknamen
+
+Plak de PowerShell-code en kies een `.xlsx` of een puntkomma-CSV. In de eerste rij staat de kop `Divisiecode`. Bij meerdere zichtbare werkbladen kies je er één. Het script leest alle gegevensrijen op het gekozen blad, ook verborgen of weggefilterde rijen. Gebruik vaste divisiecodes. Dubbele divisies tellen één keer. [Btw-loondagboeken.ps1](plakken/Btw-loondagboeken.ps1)
+
+Vul de eigen kantoortoevoeging in. Het script zoekt in Exact naar `Loonjournaalposten`, `Loonjournaal`, `Loonjournaalposten Exact`, `Loonjournaalposten loket.nl`, `Loonjournaalposten <kantoortoevoeging>` en `Salaris memoriaal`. De volledige naam moet overeenkomen, inclusief hoofdletters en spaties. Alle dagboekcodes komen in aanmerking, ook 94. Als een administratie meerdere passende dagboeken bevat, krijgt elk een eigen regel.
+
+Kies maximaal vijf divisies, de hele lijst of één divisie. Alleen ongeblokkeerde memoriaaldagboeken van type 90 met btw uit krijgen de actie **Aanzetten**. Voor een schrijfrun opent eerst de dry-run-CSV met divisiecode, dagboekcode, naam en Exact-ID. Controleer het rapport en typ `IKBENBEWUST`. Bij uitvoering controleert het script elk goedgekeurd dagboek opnieuw op divisie, ID, code, naam, type, blokkering en btw-stand. Het leest de wijziging terug en schrijft de uitkomst en de API-acties naar CSV.
+
 ## Zoek loondagboeken met een andere code dan 94
 
 Plak dit zelfstandige script in PowerShell en kies je CSV-werklijst of alle zichtbare administraties. Het leest de dagboeken via REST. Elke naam met `loon` of `salaris` telt mee, ongeacht hoofdletters en ongeacht de plaats in de naam. Zo vind je bijvoorbeeld `Overlopende loonkosten` en `SALARISBOEKINGEN`. Code `94` wordt overgeslagen. [Zoek-Loondagboeken.ps1](plakken/Zoek-Loondagboeken.ps1)

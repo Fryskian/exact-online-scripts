@@ -48,6 +48,7 @@ jobs:
               @{ Path = 'plakken/Inventarisatie-plakken.ps1'; Type = 'application/octet-stream' }
               @{ Path = 'plakken/Btw-wijzigen-plakken.ps1'; Type = 'application/octet-stream' }
               @{ Path = 'plakken/Zoek-Loondagboeken.ps1'; Type = 'application/octet-stream' }
+              @{ Path = 'plakken/Btw-loondagboeken.ps1'; Type = 'application/octet-stream' }
               @{ Path = (Join-Path $env:RUNNER_TEMP 'exact-release/Inventarisatie-plakken.txt'); Type = 'text/plain; charset=utf-8' }
               @{ Path = (Join-Path $env:RUNNER_TEMP 'exact-release/Btw-wijzigen-plakken.txt'); Type = 'text/plain; charset=utf-8' }
               @{ Path = 'Export-ExactDagboek94.ps1'; Type = 'application/octet-stream' }

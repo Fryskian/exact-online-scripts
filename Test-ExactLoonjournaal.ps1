@@ -173,6 +173,27 @@ function Invoke-WebRequest {
     if (($mock.Inventory -or $mock.CsvScope) -and $n -eq $mock.DeniedDivision) { return New-Response 'Forbidden' 403 }
     if ($mock.Inventory -and $n -eq $mock.BadJournalPage) { return New-JsonResponse @{results=$null} }
     if ($n -eq $mock.BadSessionDivision) { return New-Response '' 401 }
+    if ($mock.NamedJournals) {
+        $entries = $mock.NamedJournals[$n]
+        if (!$key) {
+            Assert-Test ($Method -ceq 'GET' -and !$q['$filter']) 'alle dagboekcodes doorzoeken op exacte naam'
+            $payload = if ($q['page']) { @{results=@($entries | Select-Object -Skip 2)} } else { @{results=@($entries | Select-Object -First 2)} }
+            if (!$q['page'] -and $entries.Count -gt 2) { $payload.__next = $Uri.AbsoluteUri + '&page=2' }
+            return New-JsonResponse $payload
+        }
+        $current = @($entries | Where-Object ID -eq $key)
+        if ($current.Count -ne 1) { return New-Response '' 404 }
+        if ($Method -ceq 'GET') {
+            $response = New-JsonResponse $current[0]
+            $response.Headers['ETag'] = '"test-versie"'
+            return $response
+        }
+        Assert-Test ($Method -ceq 'PUT' -and "$n/$key" -in $mock.AllowedIds -and $mock.ConfirmCount -eq 1 -and $mock.Opened.Count -eq 1 -and $Headers['If-Match'] -ceq '"test-versie"') 'alleen beoordeelde divisie en dagboek-ID gewijzigd'
+        Assert-Test ([Text.Encoding]::UTF8.GetString($Body) -ceq '{"AllowVAT":true}') 'alleen btw aanzetten'
+        $mock.Changes += "$n/$key"
+        $current[0].AllowVAT = $true
+        return New-Response '' 204
+    }
     if ($mock.PayrollJournals) {
         Assert-Test ($Method -ceq 'GET' -and !$key -and $q['$select'] -ceq 'Division,Code,Description,AllowVAT' -and !$q['$filter']) 'alle dagboeken lezen voor de naamcontrole'
         $skip = [int]$q['offset']
@@ -361,6 +382,69 @@ function Test-PayrollJournalSearch([scriptblock]$Command) {
     Assert-Test (@($audit | Where-Object { $_.Onderdeel -like '*/financial/Journals' -and $_.Status -eq 'Gestart' }).Count -eq 9 -and !$mock.Changes.Count) 'dagboekaanroepen per pagina gelogd, geen wijzigingen'
 }
 
+function New-TestDivisionWorkbook([string]$Path, [string]$LastCodeCell) {
+    $ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    $rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    $package = 'http://schemas.openxmlformats.org/package/2006/relationships'
+    $parts = @{
+        '[Content_Types].xml' = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/list.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/other.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>'
+        '_rels/.rels' = "<Relationships xmlns='$package'><Relationship Id='rId1' Type='$rel/officeDocument' Target='xl/workbook.xml'/></Relationships>"
+        'xl/workbook.xml' = "<workbook xmlns='$ns' xmlns:r='$rel'><sheets><sheet name='Overig' sheetId='1' r:id='r1'/><sheet name='Werklijst' sheetId='2' r:id='r2'/></sheets></workbook>"
+        'xl/_rels/workbook.xml.rels' = "<Relationships xmlns='$package'><Relationship Id='r1' Type='$rel/worksheet' Target='worksheets/other.xml'/><Relationship Id='r2' Type='$rel/worksheet' Target='/xl/worksheets/list.xml'/><Relationship Id='r3' Type='$rel/sharedStrings' Target='sharedStrings.xml'/></Relationships>"
+        'xl/sharedStrings.xml' = "<sst xmlns='$ns'><si><r><t>Divisie</t></r><r><t>code</t></r></si><si><t>20</t></si></sst>"
+        'xl/worksheets/other.xml' = "<worksheet xmlns='$ns'><sheetData/></worksheet>"
+        'xl/worksheets/list.xml' = "<worksheet xmlns='$ns'><sheetData><row r='1'><c r='A1' t='inlineStr'><is><t>Administratie</t></is></c><c r='C1' t='s'><v>0</v></c></row><row r='2'><c r='A2' t='inlineStr'><is><t>Voorbeeld</t></is></c><c r='C2'><v>10</v></c></row><row r='3' hidden='1'><c r='C3' t='s'><v>1</v></c></row><row r='4'><c r='C4' t='inlineStr'><is><t>10</t></is></c></row><row r='5'><c r='C5'>$LastCodeCell</c></row></sheetData></worksheet>"
+    }
+    $zip = [IO.Compression.ZipFile]::Open($Path,'Create')
+    try {
+        foreach ($part in $parts.GetEnumerator()) {
+            $writer = [IO.StreamWriter]::new($zip.CreateEntry($part.Key).Open())
+            try { $writer.Write($part.Value) } finally { $writer.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+}
+
+function Test-NamedJournalVat([scriptblock]$Command) {
+    Reset-Fixture
+    $mock.CsvScope = @(10,20,1003)
+    $mock.DeniedDivision = 1003
+    $mock.NamedJournals = @{10=@(); 20=@()}
+    $names = @('Loonjournaalposten','Loonjournaal','Loonjournaalposten Exact','Loonjournaalposten loket.nl','Loonjournaalposten Demo','Salaris memoriaal','Loonjournaal tijdelijk','loonjournaal','Salaris memoriaal ','Afwijkende naam','Loonjournaal','Loonjournaal','Loonjournaal')
+    for ($i=0; $i -lt $names.Count; $i++) {
+        $mock.NamedJournals[10] += @{ID=[guid]::NewGuid().ToString(); Division=10; Code=([string](85+$i)); Description=$names[$i]; Type=90; IsBlocked=$false; AllowVAT=$false}
+    }
+    $mock.NamedJournals[10][10].IsBlocked = $true
+    $mock.NamedJournals[10][11].Type = 20
+    $mock.NamedJournals[10][12].AllowVAT = $true
+    $mock.NamedJournals[20] = @(@{ID=$mock.NamedJournals[10][0].ID; Division=20; Code='94'; Description='Salaris memoriaal'; Type=90; IsBlocked=$false; AllowVAT=$false})
+    $mock.AllowedIds = @(foreach ($journal in $mock.NamedJournals[10][0..4] + $mock.NamedJournals[20]) { "$($journal.Division)/$($journal.ID)" })
+    New-TestDivisionWorkbook (Join-Path $pasteDir 'lijst.xlsx') '<v>1.003E3</v>'
+    New-TestDivisionWorkbook (Join-Path $pasteDir 'formule.xlsx') '<f>5+5</f><v>10</v>'
+    foreach ($answer in 'formule.xlsx','2') { $mock.Answers.Enqueue($answer) }
+    $rejected = $false
+    try { & $Command 6>$null } catch { $rejected = $_.Exception.Message -like '*vaste numerieke Divisiecode*' }
+    Assert-Test ($rejected -and $mock.HttpCount -eq 0) 'ongeldige Excel-divisie stopt voor OAuth'
+    foreach ($answer in 'lijst.xlsx','2','Demo','2','2') { $mock.Answers.Enqueue($answer) }
+    $mock.ConfirmReply = 'annuleer'
+    $rejected = $false
+    try { & $Command 6>$null } catch { $rejected = $_.Exception.Message -like '*geannuleerd*' }
+    Assert-Test ($rejected -and !$mock.Changes.Count -and $mock.Opened.Count -eq 1) 'Excel-plan openen en annuleren zonder wijzigingen'
+    $plan = @(Import-Csv $mock.Opened[0] -Delimiter ';')
+    $changes = @($plan | Where-Object GeplandeActie -ceq 'Aanzetten')
+    Assert-Test (($changes.Dagboeknaam -join '|') -ceq (($names[0..5] + 'Salaris memoriaal') -join '|') -and $changes[0].AdministratieUitLijst -ceq 'Voorbeeld') 'zes exacte namen, meerdere GUIDs per divisie, hoofdletters en Excel-tekst'
+    Assert-Test ($plan.Count -eq 11 -and $plan[-1].Status -match '403' -and $changes[-1].Divisiecode -eq 20) 'andere typen, geblokkeerd, btw al aan, 403 en zichtbare plus verborgen rijen'
+    $mock.ConfirmReply='IKBENBEWUST'; $mock.ConfirmCount=0; $mock.Opened=@()
+    $mock.AfterReview = { $mock.NamedJournals[10][5].Description = 'Loonjournaal' }
+    foreach ($answer in 'lijst.xlsx','2','Demo','2','2') { $mock.Answers.Enqueue($answer) }
+    & $Command 6>$null
+    Assert-Test (($mock.AllowedIds -join ',') -ceq ($mock.Changes -join ',') -and $mock.Answers.Count -eq 0) 'alleen goedgekeurde combinaties van divisie en GUID, inclusief code 94 met passende naam'
+    $report = @(Import-Csv ($mock.Opened[0] -replace '-dry-run\.csv$','.csv') -Delimiter ';')
+    Assert-Test (@($report | Where-Object Status -ceq 'Btw aangezet en teruggelezen').Count -eq 6 -and @($report | Where-Object Status -ceq 'Dagboeknaam wijkt af').Count -eq 1) 'teruglezen en hernoeming naar een andere toegestane naam overslaan'
+    foreach ($answer in 'mijn werklijst.csv','Demo','3','10','1') { $mock.Answers.Enqueue($answer) }
+    & $Command 6>$null
+    Assert-Test ($mock.Changes.Count -eq 6 -and $mock.Opened.Count -eq 1 -and $mock.Answers.Count -eq 0) 'ook gerichte proefrun vanuit CSV zonder schrijven'
+}
+
 function Test-PastedCommands {
     $pasteDir = Join-Path $tempFolder 'plakproef'
     $null = [IO.Directory]::CreateDirectory($pasteDir)
@@ -381,6 +465,8 @@ function Test-PastedCommands {
             }
             $reader = [IO.StreamReader]::new($archive.GetEntry('plakken/Zoek-Loondagboeken.ps1').Open())
             try { $searchCommand = [scriptblock]::Create($reader.ReadToEnd()) } finally { $reader.Dispose() }
+            $reader = [IO.StreamReader]::new($archive.GetEntry('plakken/Btw-loondagboeken.ps1').Open())
+            try { $namedVatCommand = [scriptblock]::Create($reader.ReadToEnd()) } finally { $reader.Dispose() }
         } finally { $archive.Dispose() }
 
         Reset-Fixture
@@ -406,6 +492,7 @@ function Test-PastedCommands {
         }
         Assert-Test ($mock.ConfirmCount -eq 1 -and $mock.Opened.Count -eq 1 -and ($mock.Changes -join ',') -ceq 'Btw/1003') 'geplakte btw-actie vereist beoordeling en bevestiging en controleert de dagboeknaam'
         Test-PayrollJournalSearch $searchCommand
+        Test-NamedJournalVat $namedVatCommand
     } finally {
         Pop-Location
         foreach ($file in [IO.Directory]::EnumerateFiles($pasteDir)) { [IO.File]::Delete($file) }

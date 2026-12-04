@@ -15,6 +15,7 @@
 !/plakken/Inventarisatie-plakken.ps1
 !/plakken/Btw-wijzigen-plakken.ps1
 !/plakken/Zoek-Loondagboeken.ps1
+!/plakken/Btw-loondagboeken.ps1
 !/.github/
 /.github/*
 !/.github/workflows/
