@@ -3,7 +3,7 @@ name: Publiceer release
 on:
   push:
     branches: [main]
-    paths: [VERSION]
+    paths: [VERSION, New-ReleaseArchive.ps1, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:
@@ -53,7 +53,7 @@ jobs:
           # De lijst toont ook een eventueel eerder opgeslagen concept met dezelfde tag.
           $items = gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | {id,tag_name,draft,target_commitish} | @json'
           if ($LASTEXITCODE -ne 0) { throw 'Ophalen van releases is mislukt.' }
-          $release = $items | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object tag_name -CEQ $tag | Select-Object -First 1
+          $release = $items | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object tag_name -CEQ $tag | Select-Object -First 1
           if ($release -and !$release.draft) {
               $existing = Invoke-RestMethod "$base/releases/$($release.id)" -Headers $headers
               if ($name -cnotin $existing.assets.name) { throw "Release $tag mist $name." }

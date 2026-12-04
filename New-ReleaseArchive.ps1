@@ -30,13 +30,16 @@ $temporary = Join-Path $directory ([guid]::NewGuid().ToString() + '.tmp')
 try {
     $archive = [IO.Compression.ZipFile]::Open($temporary,'Create')
     try {
-        foreach ($name in $files) {
-            $source = Join-Path $PSScriptRoot $name
-            $entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$source,$name)
+        foreach ($name in $files + '.env') {
+            $source = if ($name -eq '.env') { $template } else { Join-Path $PSScriptRoot $name }
+            $entry = $archive.CreateEntry($name)
             $entry.LastWriteTime = $timestamp
+            $inputStream = [IO.File]::OpenRead($source)
+            try {
+                $outputStream = $entry.Open()
+                try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
+            } finally { $inputStream.Dispose() }
         }
-        $entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$template,'.env')
-        $entry.LastWriteTime = $timestamp
     } finally { $archive.Dispose() }
     [IO.File]::Move($temporary,$destination)
     Write-Output $destination

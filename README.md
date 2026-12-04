@@ -61,6 +61,8 @@ De zelftest bestrijkt selectie, bevestiging, logging, tijdelijke toegang en fout
 
 Zet het nieuwe versienummer in `VERSION`, bijvoorbeeld `0.1.0-beta.2`, en commit de wijziging op `main`. GitHub Actions draait de Windows-zelftest, bouwt de ZIP en controleert de SHA-256 bij het uploaden. Na een geslaagde controle publiceert GitHub de versie met een tag zoals `v0.1.0-beta.2`. Een versienummer met een achtervoegsel zoals `-beta.2` verschijnt als prerelease.
 
+Bij een bouwfout probeert een correctie op het bouwscript of de releaseworkflow de openstaande versie opnieuw te publiceren. Een gepubliceerde release houdt haar oorspronkelijke ZIP.
+
 Je kunt dezelfde ZIP lokaal bouwen vanuit de projectmap:
 
 ```powershell
