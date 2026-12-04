@@ -1,7 +1,7 @@
 #requires -Version 7.2
 <#
 .SYNOPSIS
-    Exporteert de status van dagboek 94 in alle zichtbare Exact Online-administraties.
+    Exporteert de status van dagboek 94 voor een CSV-werklijst of alle zichtbare administraties.
 .DESCRIPTION
     Zelfstandige REST-inventarisatie. Schrijft een Excel-CSV en een afzonderlijk actielog.
 #>
@@ -11,7 +11,9 @@ param(
     [securestring]$ClientSecret,
     [uri]$RedirectUri,
     [ValidateNotNullOrEmpty()][string]$EnvFile,
-    [ValidateNotNullOrEmpty()][string]$CsvPath
+    [ValidateNotNullOrEmpty()][string]$CsvPath,
+    [Alias('Werklijst')][ValidateNotNullOrEmpty()][string]$InputCsv,
+    [switch]$Menu
 )
 
 $ErrorActionPreference = 'Stop'
@@ -88,6 +90,34 @@ function Get-InventoryDivisions([int]$ActiveDivision) {
         if (!$divisions.ContainsKey($code)) { $divisions.Add($code, $division) }
     }
     $divisions.Values
+}
+
+function Read-CsvDivisions([string]$Path) {
+    $item = Get-Item -LiteralPath $Path
+    if ($item -isnot [IO.FileInfo] -or $item.Extension -ine '.csv') { throw 'Kies een CSV-bestand.' }
+    $reader = [Microsoft.VisualBasic.FileIO.TextFieldParser]::new($item.FullName,[Text.Encoding]::UTF8,$true)
+    try {
+        $reader.SetDelimiters(';')
+        $header = $reader.ReadFields()
+        if (!$header -or @($header -ieq 'Divisiecode').Count -ne 1) {
+            throw 'De CSV moet precies één kolom Divisiecode bevatten. Gebruik een puntkomma als scheidingsteken.'
+        }
+        $codeIndex = [Array]::FindIndex([string[]]$header,[Predicate[string]]{ param($h) $h -ieq 'Divisiecode' })
+        $nameIndex = [Array]::FindIndex([string[]]$header,[Predicate[string]]{ param($h) $h -ieq 'Administratie' })
+        $seen = [Collections.Generic.HashSet[int]]::new()
+        while (!$reader.EndOfData) {
+            $line = $reader.LineNumber
+            $fields = $reader.ReadFields()
+            $code = 0
+            if ($fields.Count -ne $header.Count -or $fields[$codeIndex] -notmatch '^[0-9]+$' -or
+                ![int]::TryParse($fields[$codeIndex],[ref]$code) -or $code -lt 1) {
+                throw "Ongeldige CSV-regel $line. Controleer het aantal kolommen en de technische Divisiecode."
+            }
+            if ($seen.Add($code)) {
+                [pscustomobject]@{ Code=$code; Description=$(if ($nameIndex -ge 0) { $fields[$nameIndex] }) }
+            }
+        }
+    } finally { $reader.Dispose() }
 }
 
 function Export-JournalInventory([object[]]$Divisions) {
@@ -436,8 +466,20 @@ function Assert-RedirectUri([uri]$Uri) {
     }
 }
 
+if ($Menu -and !$InputCsv) {
+    Write-Host '1. Divisies uit een CSV-werklijst   2. Alle zichtbare administraties'
+    if ((Read-Number 'Welk bereik wil je inventariseren?' 2 1) -eq 1) {
+        $InputCsv = ([string](Read-Host 'Pad naar de CSV-werklijst')).Trim().Trim('"')
+        if (!$InputCsv) { throw 'Geef het pad naar de CSV-werklijst op.' }
+    }
+}
+if ($InputCsv) {
+    $divisions = @(Read-CsvDivisions $InputCsv)
+    if (!$divisions.Count) { throw 'De CSV-werklijst bevat geen divisiecodes.' }
+}
 if (!$PSBoundParameters.ContainsKey('EnvFile')) {
-    $defaultEnv = Join-Path $PSScriptRoot '.env'
+    $settingsDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+    $defaultEnv = Join-Path $settingsDir '.env'
     if (Test-Path -LiteralPath $defaultEnv -PathType Leaf -ErrorAction Stop) { $EnvFile = $defaultEnv }
 }
 if ($EnvFile) {
@@ -475,7 +517,7 @@ if (!$PSBoundParameters.ContainsKey('ClientId') -and !$ClientId) {
 }
 if ($ClientId -eq [guid]::Empty) { throw 'Vul de Client ID van de appregistratie in.' }
 
-$mode = 'alle zichtbare administraties (REST)'
+$mode = if ($InputCsv) { "$($divisions.Count) unieke divisies uit de werklijst (REST)" } else { 'alle zichtbare administraties (REST)' }
 Write-Host "Bereik: $mode. Modus: Alleen-lezen."
 
 $session.ClientSecret = $ClientSecret
@@ -506,7 +548,7 @@ try {
     if ($ownId -eq [guid]::Empty) { throw 'De aangemelde gebruiker kon niet worden vastgesteld.' }
     Write-Host "Aangemeld als $($identity[0].FullName). Actieve divisie: $activeDivision."
     $phase = 'Inventarisatie'
-    $divisions = @(Get-InventoryDivisions $activeDivision)
+    if (!$InputCsv) { $divisions = @(Get-InventoryDivisions $activeDivision) }
     $csvWriter = New-CsvWriter $file (New-InventoryRow $null).PSObject.Properties.Name
     Export-JournalInventory $divisions
     Write-Action $runId RUN $mode $null 'Afgerond'

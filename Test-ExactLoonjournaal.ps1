@@ -275,6 +275,42 @@ function Set-FixtureSessionExpired([string]$Path) {
     try { [IO.File]::WriteAllText($Path,(ConvertFrom-SecureString $secret)) } finally { $secret.Dispose() }
 }
 
+function Test-InventoryWorklist {
+    Reset-Fixture
+    $argsInventory = @{ClientId=$registration; ClientSecret=$testSecret; RedirectUri=$testCallback}
+    $mock.Inventory = $true
+    $mock.CsvScope = @(1003,10,20)
+    $mock.DeniedDivision = 20
+    $mock.Journals[10].Description = 'Ander dagboek'
+    [IO.File]::WriteAllLines((Join-Path $tempFolder 'werklijst.csv'),@(
+        'Divisiecode;Administratie;BtwIngeschakeld;Status'
+        '1003;"Naam; uit werklijst";Onbekend;HTTP 403'
+        '10;Tweede;Nee;Gecontroleerd'
+        '1003;Duplicaat;Ja;Gecontroleerd'
+        '20;Derde;Ja;Gecontroleerd'
+    ))
+    $mock.Answers.Enqueue('1')
+    $mock.Answers.Enqueue('werklijst.csv')
+    & $exportProgram @argsInventory -Menu -CsvPath 'herinventarisatie.csv' 6>$null 3>$null
+    $rows = @(Import-Csv 'herinventarisatie.csv' -Delimiter ';')
+    $log = @(Import-Csv 'herinventarisatie-acties.csv' -Delimiter ';')
+    $checks = @($log | Where-Object { $_.Status -eq 'Gestart' -and $_.Onderdeel -like '*/financial/Journals' })
+    Assert-Test (($checks.Division -join ',') -ceq '1003,10,20' -and ($rows.Divisiecode -join ',') -ceq '1003,10,20') 'alleen unieke divisies uit werklijst in bestandsvolgorde'
+    Assert-Test ($rows[0].Administratie -ceq 'Naam; uit werklijst' -and $rows[0].BtwIngeschakeld -ceq 'Nee' -and $rows[0].Status -ceq 'Gecontroleerd' -and $rows[1].NaamIsLoonjournaalposten -ceq 'Nee' -and $rows[2].Status -match '403' -and $rows[2].BtwIngeschakeld -ceq 'Onbekend' -and !$mock.Changes.Count) 'actuele journaalgegevens inclusief herstel en nieuwe weigering'
+
+    $mock.Inventory = $false
+    & $vatProgram @argsInventory -InputCsv 'herinventarisatie.csv' -FullRun -Uitvoeren -RapportPad 'werklijst-uitvoering.csv' 6>$null 3>$null
+    Assert-Test (($mock.Changes -join ',') -ceq 'Btw/1003' -and $mock.ConfirmCount -eq 1) 'herinventarisatie als invoer voor de beoordeelde btw-wijziging'
+
+    $calls = $mock.HttpCount
+    foreach ($invalid in @("Divisiecode`n", "Administratiecode`n10", "Divisiecode`n10`nx","Divisiecode;Divisiecode`n10;10")) {
+        [IO.File]::WriteAllText((Join-Path $tempFolder 'ongeldige-werklijst.csv'),$invalid)
+        $rejected = $false
+        try { & $exportProgram @argsInventory -InputCsv 'ongeldige-werklijst.csv' -CsvPath 'afgewezen.csv' 6>$null } catch { $rejected = $true }
+        Assert-Test ($rejected -and $mock.HttpCount -eq $calls -and !(Test-Path 'afgewezen.csv')) 'ongeldige of lege werklijst stopt voor aanmelding'
+    }
+}
+
 function Test-CsvVat {
     Reset-Fixture
     $argsCsv = @{ClientId=$registration; ClientSecret=$testSecret; RedirectUri=$testCallback; InputCsv=(Join-Path $tempFolder 'bron.csv')}
@@ -686,6 +722,7 @@ try {
     $lines=[IO.File]::ReadAllLines($emptyFile)
     Assert-Test ($empty.Count -eq 0 -and $lines.Length -eq 1 -and $lines[0] -match '"GeplandeBtwActie"') 'lege selectie heeft een CSV-kopregel'
     Test-CsvVat
+    Test-InventoryWorklist
     if ($IsWindows) { Test-SessionCache }
 } finally {
     if ($IsWindows) {

@@ -16,6 +16,25 @@ Het script toont het pad naar een puntkomma-CSV voor Excel (UTF-8 met BOM) en ee
 
 Bij een fout tijdens het aanmelden of het ophalen van de administratielijst blijft alleen het actielog over. De resultaat-CSV wordt aangemaakt zodra alle pagina’s van de administratielijst zijn gelezen.
 
+## Dezelfde werklijst gebruiken met een ander Exact-account
+
+Gebruik de eerdere inventarisatie-CSV als werklijst. Open PowerShell 7.2 of hoger in de map met beide scripts. Kies bij een opgeslagen aanmelding van de vorige gebruiker **2. Opnieuw inloggen bij Exact** en meld je aan met het account dat de dagboeken mag lezen en wijzigen.
+
+```powershell
+# Lees dagboek 94 opnieuw voor uitsluitend de divisiecodes uit de eerdere CSV
+.\Export-ExactDagboek94.ps1 -InputCsv .\werklijst.csv -CsvPath .\herinventarisatie.csv
+
+# Open en beoordeel het wijzigingsplan voor maximaal vijf divisies
+.\Set-ExactDagboek94Btw.ps1 -InputCsv .\herinventarisatie.csv -Pilot -Uitvoeren
+
+# Verwerk dezelfde werklijst volledig, met een nieuw wijzigingsplan
+.\Set-ExactDagboek94Btw.ps1 -InputCsv .\herinventarisatie.csv -FullRun -Uitvoeren
+```
+
+Met `-Menu` kun je het invoerbestand interactief kiezen. In de werklijst is alleen `Divisiecode` verplicht. Gebruik de puntkomma-CSV uit de eerdere export of een CSV met alleen deze kolom. Ook een rij met een eerdere HTTP 403 wordt opnieuw gelezen. De kolom `Administratie` wordt overgenomen uit de werklijst als die aanwezig is. Het script bepaalt de dagboeknaam en de btw-stand opnieuw in Exact. Dubbele divisiecodes tellen één keer. Voor een kleinere selectie sla je de gewenste rijen op in een aparte CSV. Excel-filters verbergen rijen alleen op het scherm.
+
+Beide scripts werken hier via REST met de bestaande rechten van de aangemelde gebruiker. Controleer bij een aanhoudende 403 op één divisie of je met dit account het dagboek in Exact kunt openen en of de app voor die administratie is gemachtigd.
+
 ## Btw aanzetten voor de divisies in een CSV
 
 Download het zelfstandige `Set-ExactDagboek94Btw.ps1`. Het gebruikt dezelfde appinstellingen en opgeslagen aanmelding als het inventarisatiescript. Start het zonder parameters om het bestand, het bereik en de actie te kiezen. De standaardkeuze is een dry-run voor de eerste vijf unieke divisiecodes in bestandsvolgorde.
