@@ -416,8 +416,12 @@ function Test-NamedJournalVat([scriptblock]$Command) {
     $mock.NamedJournals[10][10].IsBlocked = $true
     $mock.NamedJournals[10][11].Type = 20
     $mock.NamedJournals[10][12].AllowVAT = $true
-    $mock.NamedJournals[20] = @(@{ID=$mock.NamedJournals[10][0].ID; Division=20; Code='94'; Description='Salaris memoriaal'; Type=90; IsBlocked=$false; AllowVAT=$false})
-    $mock.AllowedIds = @(foreach ($journal in $mock.NamedJournals[10][0..4] + $mock.NamedJournals[20]) { "$($journal.Division)/$($journal.ID)" })
+    $mock.NamedJournals[20] = @(
+        @{ID=$mock.NamedJournals[10][0].ID; Division=20; Code='94'; Description='Salaris memoriaal'; Type=90; IsBlocked=$false; AllowVAT=$false}
+        @{ID=[guid]::NewGuid().ToString(); Division=20; Code='95'; Description='Loonjournaalpost'; Type=90; IsBlocked=$false; AllowVAT=$false}
+        @{ID=[guid]::NewGuid().ToString(); Division=20; Code='96'; Description='loonjournaalpost'; Type=90; IsBlocked=$false; AllowVAT=$false}
+    )
+    $mock.AllowedIds = @(foreach ($journal in $mock.NamedJournals[10][0..4] + $mock.NamedJournals[20][0..1]) { "$($journal.Division)/$($journal.ID)" })
     New-TestDivisionWorkbook (Join-Path $pasteDir 'lijst.xlsx') '<v>1.003E3</v>'
     New-TestDivisionWorkbook (Join-Path $pasteDir 'formule.xlsx') '<f>5+5</f><v>10</v>'
     foreach ($answer in 'formule.xlsx','2') { $mock.Answers.Enqueue($answer) }
@@ -431,18 +435,18 @@ function Test-NamedJournalVat([scriptblock]$Command) {
     Assert-Test ($rejected -and !$mock.Changes.Count -and $mock.Opened.Count -eq 1) 'Excel-plan openen en annuleren zonder wijzigingen'
     $plan = @(Import-Csv $mock.Opened[0] -Delimiter ';')
     $changes = @($plan | Where-Object GeplandeActie -ceq 'Aanzetten')
-    Assert-Test (($changes.Dagboeknaam -join '|') -ceq (($names[0..5] + 'Salaris memoriaal') -join '|') -and $changes[0].AdministratieUitLijst -ceq 'Voorbeeld') 'zes exacte namen, meerdere GUIDs per divisie, hoofdletters en Excel-tekst'
-    Assert-Test ($plan.Count -eq 11 -and $plan[-1].Status -match '403' -and $changes[-1].Divisiecode -eq 20) 'andere typen, geblokkeerd, btw al aan, 403 en zichtbare plus verborgen rijen'
+    Assert-Test (($changes.Dagboeknaam -join '|') -ceq (($names[0..5] + 'Salaris memoriaal' + 'Loonjournaalpost') -join '|') -and $changes[0].AdministratieUitLijst -ceq 'Voorbeeld') 'zeven exacte namen, meerdere GUIDs per divisie, hoofdletters en Excel-tekst'
+    Assert-Test ($plan.Count -eq 12 -and $plan[-1].Status -match '403' -and $changes[-1].Divisiecode -eq 20) 'andere typen, geblokkeerd, btw al aan, 403 en zichtbare plus verborgen rijen'
     $mock.ConfirmReply='IKBENBEWUST'; $mock.ConfirmCount=0; $mock.Opened=@()
     $mock.AfterReview = { $mock.NamedJournals[10][5].Description = 'Loonjournaal' }
     foreach ($answer in 'lijst.xlsx','2','Demo','2','2') { $mock.Answers.Enqueue($answer) }
     & $Command 6>$null
     Assert-Test (($mock.AllowedIds -join ',') -ceq ($mock.Changes -join ',') -and $mock.Answers.Count -eq 0) 'alleen goedgekeurde combinaties van divisie en GUID, inclusief code 94 met passende naam'
     $report = @(Import-Csv ($mock.Opened[0] -replace '-dry-run\.csv$','.csv') -Delimiter ';')
-    Assert-Test (@($report | Where-Object Status -ceq 'Btw aangezet en teruggelezen').Count -eq 6 -and @($report | Where-Object Status -ceq 'Dagboeknaam wijkt af').Count -eq 1) 'teruglezen en hernoeming naar een andere toegestane naam overslaan'
+    Assert-Test (@($report | Where-Object Status -ceq 'Btw aangezet en teruggelezen').Count -eq 7 -and @($report | Where-Object Status -ceq 'Dagboeknaam wijkt af').Count -eq 1) 'teruglezen en hernoeming naar een andere toegestane naam overslaan'
     foreach ($answer in 'mijn werklijst.csv','Demo','3','10','1') { $mock.Answers.Enqueue($answer) }
     & $Command 6>$null
-    Assert-Test ($mock.Changes.Count -eq 6 -and $mock.Opened.Count -eq 1 -and $mock.Answers.Count -eq 0) 'ook gerichte proefrun vanuit CSV zonder schrijven'
+    Assert-Test ($mock.Changes.Count -eq 7 -and $mock.Opened.Count -eq 1 -and $mock.Answers.Count -eq 0) 'ook gerichte proefrun vanuit CSV zonder schrijven'
 }
 
 function Test-PastedCommands {

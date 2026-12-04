@@ -625,7 +625,7 @@ if (!$Kantoortoevoeging) { $Kantoortoevoeging = [string](Read-Host 'Welke kantoo
 $Kantoortoevoeging = $Kantoortoevoeging.Trim()
 if (!$Kantoortoevoeging) { throw 'Vul de kantoortoevoeging in voor de kantoorspecifieke dagboeknaam.' }
 $allowedNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-foreach ($name in @('Loonjournaalposten','Loonjournaal','Loonjournaalposten Exact','Loonjournaalposten loket.nl',"Loonjournaalposten $Kantoortoevoeging",'Salaris memoriaal')) {
+foreach ($name in @('Loonjournaalposten','Loonjournaalpost','Loonjournaal','Loonjournaalposten Exact','Loonjournaalposten loket.nl',"Loonjournaalposten $Kantoortoevoeging",'Salaris memoriaal')) {
     $null = $allowedNames.Add($name)
 }
 Write-Host "Volledige dagboeknamen (hoofdlettergevoelig): $($allowedNames -join ', ')."
