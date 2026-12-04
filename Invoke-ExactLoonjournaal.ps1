@@ -15,7 +15,8 @@ param(
     [switch]$Menu,
     [ValidateRange(1,2147483647)][int]$TargetDivision,
     [ValidateNotNullOrEmpty()][string]$EnvFile,
-    [ValidateNotNullOrEmpty()][string]$ReferenceUser
+    [ValidateNotNullOrEmpty()][string]$ReferenceUser,
+    [switch]$Inventarisatie
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,7 +54,8 @@ function Write-CsvRecord($Writer, $Record) {
 function Write-Action($RequestId, $Method, $Resource, $Division, $Status, $HttpStatus = $null) {
     $entry = [pscustomobject][ordered]@{
         TijdUTC=[datetime]::UtcNow.ToString('o'); RunId=$runId; Fase=$phase; ActieId=$RequestId
-        Kantoor=$OfficeDivision; Division=$Division; UitvoerendeGebruiker=$ownId; Referentiegebruiker=$ReferenceUserId
+        Kantoor=$(if (!$Inventarisatie) { $OfficeDivision }); Division=$Division; UitvoerendeGebruiker=$ownId
+        Referentiegebruiker=$(if (!$Inventarisatie) { $ReferenceUserId })
         Methode=$Method; Onderdeel=$Resource; Status=$Status; HTTP=$HttpStatus
     }
     try { Write-CsvRecord $auditWriter $entry }
@@ -70,6 +72,79 @@ function Read-Number([string]$Prompt, [int]$Maximum = [int]::MaxValue, [int]$Def
         if ([int]::TryParse($answer, [ref]$number) -and $number -ge 1 -and $number -le $Maximum) { return $number }
         Write-Host "Vul een geheel getal van 1 tot en met $Maximum in."
     }
+}
+
+function New-InventoryRow($Division) {
+    [pscustomobject][ordered]@{
+        Divisiecode = $Division.Code
+        Administratie = $Division.Description
+        Dagboek94Bestaat = 'Onbekend'
+        Dagboeknaam = ''
+        NaamIsLoonjournaalposten = 'Onbekend'
+        BtwIngeschakeld = 'Onbekend'
+        DagboekID = ''
+        Status = 'Onbekend'
+    }
+}
+
+function Get-InventoryDivisions([int]$ActiveDivision) {
+    $list = "/api/v1/$ActiveDivision/system/Divisions?" + '$select=Code,Description'
+    $divisions = [Collections.Generic.SortedDictionary[int,object]]::new()
+    foreach ($division in @(Read-OData $list -Collection)) {
+        $code = 0
+        if (![int]::TryParse([string]$division.Code, [ref]$code) -or $code -lt 1) {
+            throw 'De administratielijst bevat een ongeldige divisiecode. De inventarisatie is afgebroken.'
+        }
+        if (!$divisions.ContainsKey($code)) { $divisions.Add($code, $division) }
+    }
+    $divisions.Values
+}
+
+function Export-JournalInventory([object[]]$Divisions) {
+    $incomplete = 0
+    foreach ($division in $Divisions) {
+        $row = New-InventoryRow $division
+        if ($session.StopRun) {
+            $row.Status = 'Overgeslagen na het stoppen van de API-aanroepen'
+        } else {
+            try {
+                $journalPath = "/api/v1/$($division.Code)/financial/Journals?" + '$select=ID,Division,Code,Description,AllowVAT&$filter=Code%20eq%20%2794%27'
+                $journals = @(Read-OData $journalPath -Collection)
+                foreach ($journal in $journals) {
+                    if ($journal.Division -ne ([int]$division.Code) -or ![string]::Equals([string]$journal.Code, '94', [StringComparison]::Ordinal)) {
+                        throw 'Exact retourneerde een andere divisie of dagboekcode.'
+                    }
+                }
+                if (!$journals.Count) {
+                    $row.Dagboek94Bestaat = 'Nee'
+                    $row.NaamIsLoonjournaalposten = $row.BtwIngeschakeld = 'N.v.t.'
+                    $row.Status = 'Gecontroleerd'
+                } else {
+                    $row.Dagboek94Bestaat = 'Ja'
+                    if ($journals.Count -ne 1) { throw 'Meerdere dagboeken met code 94.' }
+                    $journal = $journals[0]
+                    $row.DagboekID = [string]$journal.ID
+                    if ($journal.Description -is [string]) {
+                        $row.Dagboeknaam = $journal.Description
+                        $row.NaamIsLoonjournaalposten = if ([string]::Equals($journal.Description, 'Loonjournaalposten', [StringComparison]::Ordinal)) { 'Ja' } else { 'Nee' }
+                    }
+                    if ($journal.AllowVAT -is [bool]) {
+                        $row.BtwIngeschakeld = if ($journal.AllowVAT) { 'Ja' } else { 'Nee' }
+                    }
+                    $row.Status = if ('Onbekend' -in @($row.NaamIsLoonjournaalposten, $row.BtwIngeschakeld)) { 'Naam of btw-instelling ontbreekt in het antwoord' } else { 'Gecontroleerd' }
+                }
+            } catch {
+                $row.Status = $_.Exception.Message
+            }
+        }
+        Write-CsvRecord $csvWriter $row
+        if ($row.Status -ne 'Gecontroleerd') { $incomplete++ }
+    }
+    Write-Host "Administraties in CSV: $($divisions.Count). Onvolledig gecontroleerd: $incomplete."
+    if ($incomplete) {
+        Write-Warning "Bekijk de kolom Status voor $incomplete onvolledige controle(s)."
+    }
+    if ($session.StopRun) { throw 'Inventarisatie onderbroken. Alle opgehaalde divisies staan in het rapport.' }
 }
 
 function New-DivisionResult($Row, [bool]$Accessible) {
@@ -190,7 +265,8 @@ function Connect-Exact {
     $state = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
     $encoded = [uri]::EscapeDataString($RedirectUri.AbsoluteUri)
     $authUrl = "$base/api/oauth2/auth?client_id=$ClientId&redirect_uri=$encoded&response_type=code&force_login=1&state=$state"
-    Write-Host "Meld je bij Exact aan voor kantoor-divisie $OfficeDivision. Open zo nodig zelf de link: $authUrl"
+    if ($Inventarisatie) { Write-Host "Meld je aan als de gebruiker van wie je de administraties wilt exporteren. $authUrl" }
+    else { Write-Host "Meld je bij Exact aan voor kantoor-divisie $OfficeDivision. Open zo nodig zelf de link: $authUrl" }
     $authId = [guid]::NewGuid()
     Write-Action $authId BROWSER '/api/oauth2/auth' $null 'Gestart'
     $reply = $null
@@ -207,6 +283,7 @@ function Connect-Exact {
 }
 
 function Invoke-Exact([string]$Path, [string]$Method = 'GET', [string]$Body, [int]$Target, [string]$ETag) {
+    if ($Inventarisatie -and ($Method -cne 'GET' -or !$Path.StartsWith('/api/v1/'))) { throw 'Inventarisatie staat uitsluitend REST-leesaanroepen toe.' }
     if (!$Path.StartsWith('/api/v1/') -and !$Path.StartsWith('/docs/XML')) { throw 'Onverwacht API-pad.' }
     if ($Method -ne 'GET') {
         if ($DryRun -or $ReadOnly -or !$scopeIds.Contains($Target)) { throw 'Schrijfopdracht buiten de geselecteerde modus.' }
@@ -235,7 +312,7 @@ function Invoke-Exact([string]$Path, [string]$Method = 'GET', [string]$Body, [in
         $requestId = [guid]::NewGuid()
         $resource = ($Path -split '\?',2)[0]
         if ($xml -and $Path -match '[?&]Topic=UserAdministrations(?:&|$)') { $resource += '?Topic=UserAdministrations' }
-        $logDivision = if ($Target) { $Target } elseif ($resource -match '^/api/v1/(\d+)/') { [int]$Matches[1] } else { $OfficeDivision }
+        $logDivision = if ($Target) { $Target } elseif ($resource -match '^/api/v1/(\d+)/') { [int]$Matches[1] } elseif (!$Inventarisatie) { $OfficeDivision }
         Write-Action $requestId $Method $resource $logDivision 'Gestart'
         try { $response = Invoke-WebRequest @options }
         catch {
@@ -278,8 +355,9 @@ function Invoke-Exact([string]$Path, [string]$Method = 'GET', [string]$Body, [in
             continue
         }
         if ($status -lt 200 -or $status -ge 300) {
-            if ($status -in 401,429 -or $status -ge 500) { $session.StopRun = $true }
+            if ($status -in 401,429 -or ($status -ge 500 -and !$Inventarisatie)) { $session.StopRun = $true }
             if ($status -eq 403) {
+                if ($Inventarisatie) { throw "Exact HTTP 403 bij $Method $resource. $httpResult." }
                 $explanation = "Exact HTTP 403 bij $Method $resource. $httpResult. Kantoor $OfficeDivision, doeldivisie $logDivision."
                 if ($xml -and $resource.EndsWith('?Topic=UserAdministrations')) {
                     $operation = if ($Method -eq 'GET') { 'Lezen van administratietoewijzingen' } else { 'Aanvragen van tijdelijke toegang' }
@@ -300,13 +378,15 @@ function Get-ResponseText($Response) {
     return [string]$Response.Content
 }
 
-function Read-OData([string]$Path) {
+function Read-OData([string]$Path, [switch]$Collection) {
     $initial = [uri]("$base$Path")
     $seen = [Collections.Generic.HashSet[string]]::new()
     while ($Path) {
         if (!$seen.Add($Path)) { throw 'Herhaalde REST-pagina.' }
-        $data = (Get-ResponseText (Invoke-Exact $Path)) | ConvertFrom-Json
-        if ($null -eq $data.d) { throw 'Onverwachte Exact REST-respons.' }
+        $response = Invoke-Exact $Path
+        try { $data = (Get-ResponseText $response) | ConvertFrom-Json -ErrorAction Stop }
+        catch { throw 'Exact retourneerde onleesbare JSON.' }
+        if ($null -eq $data.d -or ($Collection -and $data.d.results -isnot [array])) { throw 'Onverwachte Exact REST-respons.' }
         if ($null -ne $data.d.PSObject.Properties['results']) { $data.d.results } else { $data.d }
         $Path = $null
         if ($data.d.__next) {
@@ -544,6 +624,11 @@ function Invoke-Divisions($Writer, [string]$Phase) {
     if ($failedDivisions) { throw "Dry-run onvolledig voor $failedDivisions van $($selected.Count) administraties. Bekijk de rijen met status Fout." }
 }
 
+if ($Inventarisatie) {
+    foreach ($parameter in @('OfficeDivision','TestDivision','TargetDivision','ReferenceUser','ReferenceUserId','TestOnly','FullRun','DryRun','ReadOnly','Menu')) {
+        if ($PSBoundParameters.ContainsKey($parameter)) { throw "De inventarisatie gebruikt alle zichtbare administraties. Laat -$parameter weg." }
+    }
+}
 if ($ReferenceUser -and $ReferenceUserId -ne [guid]::Empty) { throw 'Geef één referentiegebruiker op via inlognaam of UserID.' }
 if (!$PSBoundParameters.ContainsKey('EnvFile')) {
     $defaultEnv = Join-Path $PSScriptRoot '.env'
@@ -565,7 +650,7 @@ if ($EnvFile) {
             if (![uri]::TryCreate($appSettings.RedirectUri,[UriKind]::Absolute,[ref]$configuredUri)) { throw 'Ongeldige redirect-URI in het instellingenbestand.' }
             $RedirectUri = $configuredUri
         }
-        if (!$PSBoundParameters.ContainsKey('OfficeDivision') -and $appSettings.OfficeDivision) {
+        if (!$Inventarisatie -and !$PSBoundParameters.ContainsKey('OfficeDivision') -and $appSettings.OfficeDivision) {
             $configuredOffice = 0
             if (![int]::TryParse($appSettings.OfficeDivision,[ref]$configuredOffice) -or $configuredOffice -lt 1) { throw 'Ongeldig kantoornummer in het instellingenbestand.' }
             $OfficeDivision = $configuredOffice
@@ -582,7 +667,7 @@ if (!$RedirectUri.IsAbsoluteUri -or $RedirectUri.Scheme -ne 'https' -or !$Redire
     !$RedirectUri.IsDefaultPort -or $RedirectUri.UserInfo -or $RedirectUri.Query -or $RedirectUri.Fragment) {
     throw 'Gebruik de geregistreerde HTTPS-callback op het eigen domein, op de standaardpoort, zonder inloggegevens, query of fragment.'
 }
-if ($showMenu) {
+if ($showMenu -and !$Inventarisatie) {
     Write-Host 'Exact Online | Dagboek 94 - Loonjournaalposten'
     if (!$TargetDivision -and !$PSBoundParameters.ContainsKey('TestOnly') -and !$PSBoundParameters.ContainsKey('FullRun')) {
         Write-Host '1. Alleen de testadministratie   2. Maximaal vijf klantadministraties   3. Alle klantadministraties   4. Eén technische divisiecode'
@@ -617,8 +702,8 @@ if (!$PSBoundParameters.ContainsKey('ClientId') -and !$ClientId) {
     $ClientId = $parsedId
 }
 if ($ClientId -eq [guid]::Empty) { throw 'Vul de Client ID van de appregistratie in.' }
-if (!$OfficeDivision) { $OfficeDivision = Read-Number 'Technisch divisienummer van het kantoor (_Division_)' }
-if (!$PSBoundParameters.ContainsKey('TestDivision')) { $TestDivision = Read-Number 'Technisch divisienummer van de testadministratie (_Division_)' }
+if (!$Inventarisatie -and !$OfficeDivision) { $OfficeDivision = Read-Number 'Technisch divisienummer van het kantoor (_Division_)' }
+if (!$Inventarisatie -and !$PSBoundParameters.ContainsKey('TestDivision')) { $TestDivision = Read-Number 'Technisch divisienummer van de testadministratie (_Division_)' }
 if ($TargetDivision) {
     if ($FullRun -or ($PSBoundParameters.ContainsKey('TestOnly') -and [bool]$TestOnly -ne ($TargetDivision -eq $TestDivision))) {
         throw 'Het opgegeven bereik is in strijd met de doeldivisie.'
@@ -627,7 +712,7 @@ if ($TargetDivision) {
     if (!$TestOnly -and $TargetDivision -eq $OfficeDivision) { throw 'Het kantoor valt buiten het productiebereik.' }
 }
 $runMode = if ($DryRun) { 'Dry-run' } elseif ($ReadOnly) { 'Alleen-lezen' } else { 'Uitvoering' }
-$mode = if ($TestOnly) { "testadministratie $TestDivision" } elseif ($TargetDivision) { "productiedivisie $TargetDivision" } elseif ($FullRun) { 'alle geselecteerde productieadministraties' } else { 'maximaal vijf productieadministraties' }
+$mode = if ($Inventarisatie) { 'alle zichtbare administraties (REST)' } elseif ($TestOnly) { "testadministratie $TestDivision" } elseif ($TargetDivision) { "productiedivisie $TargetDivision" } elseif ($FullRun) { 'alle geselecteerde productieadministraties' } else { 'maximaal vijf productieadministraties' }
 $productionWrite = !$TestOnly -and !$ReadOnly -and !$DryRun
 Write-Host "Bereik: $mode. Modus: $runMode."
 if (!$ClientSecret) { $ClientSecret = Read-Host 'Client secret van de Exact-app' -AsSecureString }
@@ -638,8 +723,12 @@ try {
     $file = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvPath,[ref]$provider,[ref]$drive)
     if ($provider.Name -ne 'FileSystem' -or [IO.Path]::GetExtension($file) -ne '.csv') { throw 'Geef een nieuw .csv-bestand in een bestaande map op.' }
     $prefix = [IO.Path]::Combine([IO.Path]::GetDirectoryName($file),[IO.Path]::GetFileNameWithoutExtension($file))
-    $columns = (New-DivisionResult $null $false).PSObject.Properties.Name
-    $csvWriter = New-CsvWriter $file $columns
+    if ($Inventarisatie) {
+        if (Test-Path -LiteralPath $file) { throw 'Het CSV-bestand bestaat al. Kies een nieuwe bestandsnaam.' }
+    } else {
+        $columns = (New-DivisionResult $null $false).PSObject.Properties.Name
+        $csvWriter = New-CsvWriter $file $columns
+    }
     $auditWriter = New-CsvWriter "$prefix-acties.csv" @('TijdUTC','RunId','Fase','ActieId','Kantoor','Division','UitvoerendeGebruiker','Referentiegebruiker','Methode','Onderdeel','Status','HTTP')
     Write-Host "Resultaten: $file"
     Write-Host "Actielog: $prefix-acties.csv"
@@ -648,7 +737,18 @@ try {
     $identity = @(Read-OData '/api/v1/current/Me?$select=UserID,UserName,FullName,CurrentDivision')
     $activeDivision = 0
     if ($identity.Count -ne 1 -or ![int]::TryParse([string]$identity[0].CurrentDivision, [ref]$activeDivision) -or $activeDivision -lt 1) {
-        throw "Exact heeft geen eenduidige actieve divisie teruggegeven. Ingesteld kantoor: $OfficeDivision."
+        throw 'Exact heeft geen eenduidige actieve divisie teruggegeven.'
+    }
+    if ($Inventarisatie) {
+        $ownId = [guid]$identity[0].UserID
+        if ($ownId -eq [guid]::Empty) { throw 'De aangemelde gebruiker kon niet worden vastgesteld.' }
+        Write-Host "Aangemeld als $($identity[0].FullName). Actieve divisie: $activeDivision."
+        $phase = 'Inventarisatie'
+        $divisions = @(Get-InventoryDivisions $activeDivision)
+        $csvWriter = New-CsvWriter $file (New-InventoryRow $null).PSObject.Properties.Name
+        Export-JournalInventory $divisions
+        Write-Action $runId RUN $mode $null 'Afgerond'
+        return
     }
     if ($activeDivision -ne $OfficeDivision) {
         Write-Action $runId CONTROLE 'OAuth-divisie' $activeDivision 'Actieve divisie wijkt af van het ingestelde kantoor'

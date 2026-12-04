@@ -69,7 +69,7 @@ jobs:
               name = "Loonjournaal 94 · $tag"
               draft = $true
               prerelease = $prerelease
-              body = "Download de distributie-ZIP met het PowerShell-script, de handleiding en een lege .env. Deze bèta vereist een bestaande app met XML-toegang voor administratietoewijzingen. Nieuwe appregistraties ondersteunen alleen REST. De Windows-zelftest gebruikt fictieve administraties."
+              body = "Download de distributie-ZIP met het PowerShell-script, de handleiding en een lege .env. Start Export-ExactDagboek94.ps1 voor een alleen-lezen REST-inventarisatie in Excel-CSV. De eerdere workflow voor tijdelijke toegang vereist een bestaande app met XML-toegang. De Windows-zelftest gebruikt fictieve administraties."
           }
           if (!$release) {
               $release = Invoke-RestMethod "$base/releases" -Headers $headers -Method Post -ContentType 'application/json' -Body ($metadata | ConvertTo-Json)

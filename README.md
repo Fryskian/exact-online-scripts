@@ -1,8 +1,26 @@
 # Exact Online loonjournaal
 
+## Inventariseer dagboek 94 in alle zichtbare administraties
+
+Pak de release-ZIP uit en open PowerShell 7.2 of hoger in die map. Start de export met:
+
+```powershell
+.\Export-ExactDagboek94.ps1
+```
+
+Meld je aan als de Exact-gebruiker van wie je de administraties wilt zien. Het script vraagt om de geregistreerde callback-URL, Client ID en het client secret als deze ontbreken. Plak na het inloggen de volledige terugkeer-URL in de afgeschermde prompt. Je kunt je eigen appgegevens ook in de meegeleverde lege `.env` naast het script zetten. Met `-CsvPath` kies je zelf een nieuwe bestandsnaam.
+
+De export gebruikt uitsluitend de REST-API voor de administraties en dagboeken en werkt ook met nieuwe appregistraties. Na `current/Me` leest het script alle pagina’s van `system/Divisions` en per divisie `financial/Journals` voor code 94. Exact bepaalt het zichtbare bereik op basis van de aangemelde gebruiker en de appmachtiging. Het kantoor en de testadministratie tellen mee als ze zichtbaar zijn. [Exact over OAuth en administraties](https://support.exactonline.com/community/s/article/All-All-DNO-Content-oauth-eol-oauth-devstep2?language=en_GB)
+
+Het script toont het pad naar een puntkomma-CSV voor Excel (UTF-8 met BOM) en een afzonderlijk actielog. Elke administratie krijgt één rij met de technische divisiecode, administratienaam, aanwezigheid van dagboek 94, werkelijke dagboeknaam, exacte vergelijking met `Loonjournaalposten`, btw-stand, dagboek-ID en controlestatus. Bij een afwijkende naam staat er wél de werkelijke btw-stand. Bij een ontbrekend dagboek zijn naamcontrole en btw `N.v.t.`. Bij een leesfout is de uitkomst `Onbekend` en staat de reden in `Status`. De export wijzigt geen rechten of dagboeken.
+
+Bij een fout tijdens het aanmelden of het ophalen van de administratielijst blijft alleen het actielog over. De resultaat-CSV wordt aangemaakt zodra alle pagina’s van de administratielijst zijn gelezen.
+
+## Eerdere workflow voor tijdelijke toegang en btw-wijzigingen
+
 Controleer in meerdere Exact Online-administraties of btw is toegestaan op memoriaaldagboek **94 – Loonjournaalposten**. Het PowerShell-script kan het vinkje aanzetten als code en naam exact overeenkomen, het dagboek ongeblokkeerd is en btw nog uitstaat.
 
-**Compatibiliteit met nieuwe apps.** Exact bevestigde op 2 december 2026 dat nieuwe appregistraties uitsluitend de REST-API kunnen gebruiken. Deze bèta heeft voor de selectie van administraties én voor tijdelijke toegang het XML-onderwerp `UserAdministrations` nodig. Daardoor stopt ook een alleen-lezen run met een nieuwe app bij de gebruikerskeuze. Bestaande XML-koppelingen worden vanaf 2027 gefaseerd afgebouwd. [Mededeling van Exact](https://status.exact.com/incidents/k57dpy7yjhkj)
+**Compatibiliteit met nieuwe apps.** Exact bevestigde op 2 december 2026 dat nieuwe appregistraties uitsluitend de REST-API kunnen gebruiken. Het oudere script `Invoke-ExactLoonjournaal.ps1` heeft in de modus voor tijdelijke toegang voor de selectie van administraties én voor tijdelijke toegang het XML-onderwerp `UserAdministrations` nodig. Een alleen-lezen run in die modus stopt met een nieuwe app bij de gebruikerskeuze. Voor de REST-inventarisatie hierboven volstaat een nieuwe registratie. Bestaande XML-koppelingen worden vanaf 2027 gefaseerd afgebouwd. [Mededeling van Exact](https://status.exact.com/incidents/k57dpy7yjhkj)
 
 ## Probeer de lokale zelftest
 

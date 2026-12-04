@@ -103,6 +103,7 @@ function Invoke-WebRequest {
     }
     $p=$Uri.AbsolutePath
     $q=[Web.HttpUtility]::ParseQueryString($Uri.Query)
+    if ($mock.Inventory -and ($Method -ne 'GET' -or $p -notlike '/api/v1/*')) { throw 'Onverwachte XML- of schrijfactie tijdens inventarisatie' }
     if ($p -eq '/api/v1/current/Me') {
         return New-JsonResponse @{results=@(@{UserID=$owner; UserName='test'; FullName='Demo'; CurrentDivision=$mock.Current})}
     }
@@ -142,6 +143,16 @@ function Invoke-WebRequest {
         if ($mock.BadUploadResponse) { return New-Response '{"error":"gevoelige-inhoud"}' }
         return New-Response '<eExact><Messages><Message type="2"/></Messages></eExact>'
     }
+    if ($mock.Inventory -and $p -eq "/api/v1/$($mock.Current)/system/Divisions") {
+        Assert-Test ($q['$select'] -ceq 'Code,Description' -and !$q['$filter']) 'alle zichtbare divisies inclusief de actieve administratie'
+        if ($mock.BadList) { return New-JsonResponse @{results=$null} }
+        $ids = @($mock.Own.Keys | Sort-Object)
+        $part = if ($q['page']) { @($ids | Select-Object -Skip 3) } else { @($ids | Select-Object -First 3) }
+        $rows = @(foreach ($id in $part) { @{Code=$id;Description="Administratie $id"} })
+        $page = @{results=$rows}
+        if (!$q['page'] -and $ids.Count -gt 3) { $page.__next = $Uri.AbsoluteUri + '&page=2' }
+        return New-JsonResponse $page
+    }
     if ($p -eq '/api/v1/10/system/Divisions') {
         Assert-Test ($Method -ceq 'GET' -and $q['$select'] -ceq 'Code' -and $q['$filter'] -match '^Code eq (\d+)$') 'gerichte controle van effectieve toegang'
         $n=[int]($q['$filter'] -replace '^Code eq ','')
@@ -151,6 +162,8 @@ function Invoke-WebRequest {
     if ($p -notmatch "^/api/v1/(\d+)/financial/Journals(?:\(guid'([0-9a-f-]+)'\))?$") { throw "Onverwachte route $p" }
     $n=[int]$Matches[1]; $key=$Matches[2]; $j=$mock.Journals[$n]
     Assert-Test ($mock.Own[$n] -or $mock.Inherited[$n]) "dagboek opgevraagd zonder recht op $n"
+    if ($mock.Inventory -and $n -eq $mock.DeniedDivision) { return New-Response 'Forbidden' 403 }
+    if ($mock.Inventory -and $n -eq $mock.BadJournalPage) { return New-JsonResponse @{results=$null} }
     if ($n -eq $mock.BadSessionDivision) { return New-Response '' 401 }
     if ($Method -eq 'PUT') {
         Assert-Test ($j -and $key -eq $j.ID -and $j.Code -ceq '94' -and $j.Description -ceq 'Loonjournaalposten' -and $j.Type -eq 90 -and !$j.IsBlocked) 'schrijfactie buiten het juiste dagboek'
@@ -249,6 +262,8 @@ $null = [IO.Directory]::CreateDirectory($scriptDir)
 $program = Join-Path $scriptDir 'Invoke-ExactLoonjournaal.ps1'
 $localSettings = Join-Path $scriptDir '.env'
 [IO.File]::Copy($sourceProgram,$program)
+$exportProgram = Join-Path $scriptDir 'Export-ExactDagboek94.ps1'
+[IO.File]::Copy((Join-Path $PSScriptRoot 'Export-ExactDagboek94.ps1'),$exportProgram)
 $planFile = Join-Path $tempFolder 'plan.csv'
 $runFile = Join-Path $tempFolder 'uitvoering.csv'
 $failedFile = Join-Path $tempFolder 'fout.csv'
@@ -259,6 +274,45 @@ $menuFile = Join-Path $tempFolder 'menu proef.csv'
 Push-Location -LiteralPath $tempFolder
 try {
     Test-StandardModes
+    Reset-Fixture
+    $mock.Inventory = $true
+    $mock.Current = 20
+    $mock.Journals[10].Description = 'loonjournaalposten'
+    $mock.Journals[10].AllowVAT = $true
+    $mock.Journals.Remove(20)
+    $mock.Journals[1001].IsBlocked = $true
+    $mock.DeniedDivision = 1003
+    $mock.BadJournalPage = 1005
+    $mock.Journals[1007].AllowVAT = $null
+    [IO.File]::WriteAllLines($localSettings,@("EXACT_CLIENT_ID=$registration", "EXACT_CLIENT_SECRET=$($mock.Secret)", "EXACT_REDIRECT_URI=$testCallback", 'EXACT_OFFICE_DIVISION=12345'))
+    & $exportProgram -CsvPath 'inventaris.csv' 6>$null 3>$null
+    $rows = @(Import-Csv -LiteralPath 'inventaris.csv' -Delimiter ';')
+    $byCode = @{}
+    foreach ($row in $rows) { $byCode[$row.Divisiecode] = $row }
+    Assert-Test ($rows.Count -eq $mock.Own.Count -and $rows.Count -gt 5 -and $byCode.Count -eq $rows.Count) 'export van alle zichtbare administraties over meerdere paginas'
+    Assert-Test ($byCode['10'].Dagboek94Bestaat -ceq 'Ja' -and $byCode['10'].NaamIsLoonjournaalposten -ceq 'Nee' -and $byCode['10'].BtwIngeschakeld -ceq 'Ja') 'werkelijke btw ook bij afwijkende naam'
+    Assert-Test ($byCode['20'].Dagboek94Bestaat -ceq 'Nee' -and $byCode['20'].BtwIngeschakeld -ceq 'N.v.t.') 'ontbrekend dagboek in actieve administratie'
+    Assert-Test ($byCode['1001'].NaamIsLoonjournaalposten -ceq 'Ja' -and $byCode['1001'].BtwIngeschakeld -ceq 'Nee') 'correcte naam en btw uit ook bij geblokkeerd dagboek'
+    Assert-Test ($byCode['1003'].Dagboek94Bestaat -ceq 'Onbekend' -and $byCode['1003'].Status -match '403' -and $byCode['1005'].Dagboek94Bestaat -ceq 'Onbekend') '403 en ongeldige pagina worden geen afwezig dagboek'
+    Assert-Test ($byCode['1007'].BtwIngeschakeld -ceq 'Onbekend' -and $byCode['1009'].Status -ceq 'Gecontroleerd') 'ontbrekend btw-veld is onbekend en verdere divisies worden gelezen'
+    $audit = @(Import-Csv -LiteralPath 'inventaris-acties.csv' -Delimiter ';')
+    $started = @($audit | Where-Object { $_.Status -eq 'Gestart' -and $_.Methode -in 'GET','PUT','POST','DELETE' })
+    Assert-Test ($started.Count -eq $mock.HttpCount -and !@($started | Where-Object { $_.Methode -ne 'GET' -and $_.Onderdeel -notlike 'OAuth/*' }).Count -and !$mock.ConfirmCount -and !$mock.Changes.Count) 'uitsluitend REST-lezen, elke aanroep gelogd'
+    $mock.BadSessionDivision = 1003
+    $mock.DeniedDivision = 0
+    $failed = $false
+    try { & $exportProgram -CsvPath 'onderbroken-inventaris.csv' 6>$null 3>$null } catch { $failed = $true }
+    $rows = @(Import-Csv -LiteralPath 'onderbroken-inventaris.csv' -Delimiter ';')
+    Assert-Test ($failed -and $rows.Count -eq $mock.Own.Count -and $rows[-1].Status -like 'Overgeslagen*' -and $rows[-1].Dagboek94Bestaat -eq 'Onbekend') 'rapport blijft volledig bij sessiefout'
+    $mock.BadList = $true
+    $failed = $false
+    try { & $exportProgram -CsvPath 'ongeldige-lijst.csv' 6>$null } catch { $failed = $true }
+    Assert-Test ($failed -and !(Test-Path -LiteralPath 'ongeldige-lijst.csv') -and (Test-Path -LiteralPath 'ongeldige-lijst-acties.csv')) 'ongeldige administratielijst laat alleen het actielog achter'
+    $mock.BadList = $false
+    $mock.Own.Clear()
+    & $exportProgram -CsvPath 'lege-inventaris.csv' 6>$null
+    Assert-Test ([IO.File]::ReadAllLines((Join-Path $tempFolder 'lege-inventaris.csv')).Length -eq 1) 'lege lijst geeft een CSV met kopregel'
+    [IO.File]::Delete($localSettings)
     foreach ($case in @('invalid_client','invalid_grant','onvolledig','geen JSON','verbinding')) {
         Reset-Fixture
         $mock.TokenReply = $case
@@ -500,6 +554,7 @@ try {
     if ($envFixture) { [IO.File]::Delete($envFixture) }
     [IO.File]::Delete($localSettings)
     [IO.File]::Delete($program)
+    [IO.File]::Delete($exportProgram)
     [IO.Directory]::Delete($scriptDir)
     foreach ($file in [IO.Directory]::EnumerateFiles($tempFolder,'*.csv')) { [IO.File]::Delete($file) }
     [IO.Directory]::Delete($tempFolder)
