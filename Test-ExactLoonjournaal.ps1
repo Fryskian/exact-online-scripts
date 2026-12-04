@@ -108,6 +108,9 @@ function Invoke-WebRequest {
     }
     $p=$Uri.AbsolutePath
     $q=[Web.HttpUtility]::ParseQueryString($Uri.Query)
+    if ($mock.CsvScope -and $p -ne '/api/v1/current/Me') {
+        Assert-Test ($p -match '^/api/v1/(\d+)/financial/Journals' -and [int]$Matches[1] -in $mock.CsvScope) 'CSV-run alleen binnen geselecteerde divisies en dagboeken'
+    }
     if ($mock.Inventory -and ($Method -ne 'GET' -or $p -notlike '/api/v1/*')) { throw 'Onverwachte XML- of schrijfactie tijdens inventarisatie' }
     if ($p -eq '/api/v1/current/Me') {
         return New-JsonResponse @{results=@(@{UserID=$owner; UserName='test'; FullName='Demo'; CurrentDivision=$mock.Current})}
@@ -167,10 +170,11 @@ function Invoke-WebRequest {
     if ($p -notmatch "^/api/v1/(\d+)/financial/Journals(?:\(guid'([0-9a-f-]+)'\))?$") { throw "Onverwachte route $p" }
     $n=[int]$Matches[1]; $key=$Matches[2]; $j=$mock.Journals[$n]
     Assert-Test ($mock.Own[$n] -or $mock.Inherited[$n]) "dagboek opgevraagd zonder recht op $n"
-    if ($mock.Inventory -and $n -eq $mock.DeniedDivision) { return New-Response 'Forbidden' 403 }
+    if (($mock.Inventory -or $mock.CsvScope) -and $n -eq $mock.DeniedDivision) { return New-Response 'Forbidden' 403 }
     if ($mock.Inventory -and $n -eq $mock.BadJournalPage) { return New-JsonResponse @{results=$null} }
     if ($n -eq $mock.BadSessionDivision) { return New-Response '' 401 }
     if ($Method -eq 'PUT') {
+        if ($mock.CsvScope) { Assert-Test ($mock.ConfirmCount -eq 1 -and $mock.Opened.Count -eq 1 -and $Headers['If-Match'] -ceq '"test-versie"') 'alleen goedgekeurd dagboek en ontvangen ETag' }
         Assert-Test ($j -and $key -eq $j.ID -and $j.Code -ceq '94' -and $j.Description -ceq 'Loonjournaalposten' -and $j.Type -eq 90 -and !$j.IsBlocked) 'schrijfactie buiten het juiste dagboek'
         Assert-Test ([Text.Encoding]::UTF8.GetString($Body) -ceq '{"AllowVAT":true}') 'een ander veld is meegestuurd'
         $mock.Changes += "Btw/$n"
@@ -180,9 +184,12 @@ function Invoke-WebRequest {
     Assert-Test ($Method -eq 'GET') 'onbekende HTTP-methode'
     $mock.Reads += $n
     if ($key) {
+        if ($mock.CsvScope -and $key -ne $j.ID) { return New-Response '' 404 }
         Assert-Test ($key -eq $j.ID) 'teruglezen van ander dagboek'
         if ($mock.Drift) { $j.Description='Artikelen dagboek' }
-        return New-JsonResponse $j
+        $response = New-JsonResponse $j
+        if ($mock.CsvScope) { $response.Headers['ETag'] = '"test-versie"' }
+        return $response
     }
     Assert-Test ($q['$filter'] -ceq "Code eq '94'") 'serverfilter dagboekcode'
     $rows = if ($j) { @($j) } else { @() }
@@ -268,6 +275,54 @@ function Set-FixtureSessionExpired([string]$Path) {
     try { [IO.File]::WriteAllText($Path,(ConvertFrom-SecureString $secret)) } finally { $secret.Dispose() }
 }
 
+function Test-CsvVat {
+    Reset-Fixture
+    $argsCsv = @{ClientId=$registration; ClientSecret=$testSecret; RedirectUri=$testCallback; InputCsv=(Join-Path $tempFolder 'bron.csv')}
+    $mock.CsvScope = @(20,1001,1003,1005,1007,1009,1011,1013)
+    $mock.DeniedDivision = 1003
+    $mock.Journals[1005].Description = 'loonjournaalposten'
+    $mock.Journals[1007].AllowVAT = $true
+    $mock.Journals[1009].IsBlocked = $true
+    $mock.Journals.Remove(1011)
+    $mock.Journals[1013].Type = 20
+    $lines = @('"Divisiecode";"Administratie";"BtwIngeschakeld";"DagboekID"')
+    foreach ($n in $mock.CsvScope + 20) { $lines += "$n;`"Klant; $n`";Ja;onjuiste-id" }
+    [IO.File]::WriteAllLines($argsCsv.InputCsv,$lines)
+    & $vatProgram @argsCsv -FullRun -DryRun -RapportPad 'csv-proef.csv' 6>$null
+    $plan = @(Import-Csv 'csv-proef-dry-run.csv' -Delimiter ';')
+    Assert-Test (!$mock.Changes.Count -and !$mock.Opened.Count -and $plan.Count -eq 8 -and @($plan | Where-Object GeplandeActie -eq 'Aanzetten').Count -eq 2) 'dry-run op unieke divisiecodes en actuele btw-gegevens'
+    Assert-Test ($plan[2].Status -eq 'Lezen geweigerd (403)' -and $plan[2].BtwVoor -eq 'Onbekend' -and $plan[2].GeplandeActie -eq 'Geen' -and $plan[6].Status -like '*ontbreekt*') '403 blijft onbekend en ontbrekend dagboek wordt overgeslagen'
+    $mock.ConfirmReply = 'ikbenbewust'
+    $cancelled = $false
+    try { & $vatProgram @argsCsv -Uitvoeren -Pilot -RapportPad 'csv-annuleer.csv' 6>$null } catch { $cancelled = $_.Exception.Message -like '*geannuleerd*' }
+    Assert-Test ($cancelled -and !$mock.Changes.Count -and @(Import-Csv 'csv-annuleer-dry-run.csv' -Delimiter ';').Count -eq 5) 'pilot maximaal vijf, geen wijzigingen bij onjuiste bevestiging'
+    $mock.ConfirmCount = 0; $mock.Opened = @(); $mock.ConfirmReply = 'IKBENBEWUST'
+    $mock.AfterReview = { $mock.Journals[1001].Description = 'Ander dagboek' }
+    & $vatProgram @argsCsv -Uitvoeren -FullRun -RapportPad 'csv-toepassen.csv' 6>$null
+    $result = @(Import-Csv 'csv-toepassen.csv' -Delimiter ';')
+    Assert-Test (($mock.Changes -join ',') -ceq 'Btw/20' -and $result[0].BtwNa -eq 'Aan' -and $result[1].Status -eq 'Afwijkende dagboeknaam') 'alleen beoordeeld dagboek, hercontrole en teruglezing'
+    $log = @(Import-Csv 'csv-toepassen-acties.csv' -Delimiter ';')
+    Assert-Test (@($log | Where-Object { $_.Methode -eq 'PUT' -and $_.Status -eq 'Gestart' }).Count -eq 1 -and @($log | Where-Object Status -eq 'CSV goedgekeurd').Count -eq 1) 'één gelogde PUT na CSV-goedkeuring'
+    & $vatProgram @argsCsv -Uitvoeren -TargetDivision 20 -RapportPad 'csv-herhaal.csv' 6>$null
+    Assert-Test ($mock.Changes.Count -eq 1 -and $mock.ConfirmCount -eq 1) 'herhaalrun van reeds ingeschakelde divisie'
+    $mock.Journals[20].AllowVAT = $false; $mock.AfterReview = $null
+    $mock.Opened = @(); $mock.ConfirmCount = 0; $mock.Changes = @(); $mock.HideReadback = $true
+    $failed = $false
+    try { & $vatProgram @argsCsv -Uitvoeren -TargetDivision 20 -RapportPad 'csv-teruglees.csv' 6>$null } catch { if ($_.Exception.Message -notlike 'Uitvoering onvolledig*') { throw }; $failed = $true }
+    $result = Import-Csv 'csv-teruglees.csv' -Delimiter ';'
+    Assert-Test ($failed -and $result.Status -eq 'Wijziging onbevestigd' -and $result.BtwNa -eq 'Onbekend') 'mislukte teruglezing wordt geen succesvolle wijziging'
+    $calls = $mock.HttpCount
+    $invalid = $false
+    try { & $vatProgram @argsCsv -DryRun -TargetDivision 999 -RapportPad 'csv-buiten.csv' 6>$null } catch { $invalid = $true }
+    Assert-Test ($invalid -and $mock.HttpCount -eq $calls) 'doeldivisie moet in de CSV staan'
+    foreach ($badInput in @("Administratiecode`n20","Divisiecode`n20`ngeen-code","Divisiecode;Divisiecode`n20;20")) {
+        [IO.File]::WriteAllText($argsCsv.InputCsv,$badInput)
+        $invalid = $false
+        try { & $vatProgram @argsCsv -Uitvoeren -FullRun -RapportPad 'csv-ongeldig.csv' 6>$null } catch { $invalid = $true }
+        Assert-Test ($invalid -and $mock.HttpCount -eq $calls) 'hele CSV valideren vóór de eerste aanroep'
+    }
+}
+
 function Test-SessionCache {
     Reset-Fixture
     $mock.Remember = '1'
@@ -338,6 +393,10 @@ $exportDir = Join-Path $tempFolder 'alleen-inventarisatie'
 $null = [IO.Directory]::CreateDirectory($exportDir)
 $exportProgram = Join-Path $exportDir 'Export-ExactDagboek94.ps1'
 $exportSettings = Join-Path $exportDir '.env'
+$vatDir = Join-Path $tempFolder 'alleen-btw'
+$null = [IO.Directory]::CreateDirectory($vatDir)
+$vatProgram = Join-Path $vatDir 'Set-ExactDagboek94Btw.ps1'
+[IO.File]::Copy((Join-Path $PSScriptRoot 'Set-ExactDagboek94Btw.ps1'),$vatProgram)
 [IO.File]::Copy((Join-Path $PSScriptRoot 'Export-ExactDagboek94.ps1'),$exportProgram)
 $planFile = Join-Path $tempFolder 'plan.csv'
 $runFile = Join-Path $tempFolder 'uitvoering.csv'
@@ -626,6 +685,7 @@ try {
     $empty=@(Invoke-Fixture $true $false $true -CsvPath $emptyFile)
     $lines=[IO.File]::ReadAllLines($emptyFile)
     Assert-Test ($empty.Count -eq 0 -and $lines.Length -eq 1 -and $lines[0] -match '"GeplandeBtwActie"') 'lege selectie heeft een CSV-kopregel'
+    Test-CsvVat
     if ($IsWindows) { Test-SessionCache }
 } finally {
     if ($IsWindows) {
@@ -644,6 +704,8 @@ try {
     [IO.File]::Delete($exportProgram)
     [IO.File]::Delete($exportSettings)
     [IO.Directory]::Delete($exportDir)
+    [IO.File]::Delete($vatProgram)
+    [IO.Directory]::Delete($vatDir)
     [IO.Directory]::Delete($scriptDir)
     foreach ($file in [IO.Directory]::EnumerateFiles($tempFolder,'*.csv')) { [IO.File]::Delete($file) }
     [IO.Directory]::Delete($tempFolder)

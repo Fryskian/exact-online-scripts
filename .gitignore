@@ -6,6 +6,7 @@
 !/LICENSE
 !/CHANGELOG.md
 !/Export-ExactDagboek94.ps1
+!/Set-ExactDagboek94Btw.ps1
 !/Invoke-ExactLoonjournaal.ps1
 !/New-ReleaseArchive.ps1
 !/Test-ExactLoonjournaal.ps1

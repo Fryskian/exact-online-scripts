@@ -16,6 +16,27 @@ Het script toont het pad naar een puntkomma-CSV voor Excel (UTF-8 met BOM) en ee
 
 Bij een fout tijdens het aanmelden of het ophalen van de administratielijst blijft alleen het actielog over. De resultaat-CSV wordt aangemaakt zodra alle pagina’s van de administratielijst zijn gelezen.
 
+## Btw aanzetten voor de divisies in een CSV
+
+Download het zelfstandige `Set-ExactDagboek94Btw.ps1`. Het gebruikt dezelfde appinstellingen en opgeslagen aanmelding als het inventarisatiescript. Start het zonder parameters om het bestand, het bereik en de actie te kiezen. De standaardkeuze is een dry-run voor de eerste vijf unieke divisiecodes in bestandsvolgorde.
+
+```powershell
+# Leesproef voor alle divisiecodes in het bestand
+.\Set-ExactDagboek94Btw.ps1 -InputCsv .\inventaris.csv -FullRun -DryRun
+
+# Een eerste schrijfrun met maximaal vijf divisies
+.\Set-ExactDagboek94Btw.ps1 -InputCsv .\inventaris.csv -Pilot -Uitvoeren
+
+# Eén divisie opnieuw controleren, bijvoorbeeld bij een eerdere 403
+.\Set-ExactDagboek94Btw.ps1 -InputCsv .\inventaris.csv -TargetDivision 1001 -DryRun
+```
+
+Gebruik de inventarisatie-CSV of een puntkomma-CSV met alleen de kolom `Divisiecode`. Voor een subset sla je de gewenste rijen op in een apart bestand. Het script leest ook rijen die in Excel door een filter verborgen zijn. Dubbele codes tellen één keer. Een ongeldige code breekt de run vóór het aanmelden af. Met `-FullRun -Uitvoeren` selecteer je alle unieke codes in het bestand.
+
+Het script bepaalt de dagboek-ID, naam en btw-stand opnieuw in Exact. Alleen een ongeblokkeerd memoriaaldagboek (type 90) met exact code `94`, naam `Loonjournaalposten` en btw uit krijgt de geplande actie `Aanzetten`. Bij HTTP 403 blijft de btw-stand onbekend. Die divisie krijgt een eigen rapportregel en wordt overgeslagen. Het script gebruikt je bestaande toegang.
+
+Elke run maakt een `*-dry-run.csv` en een `*-acties.csv`. Bij een schrijfrun met geplande wijzigingen opent het script het dry-runrapport. Controleer het en typ `IKBENBEWUST` in PowerShell. Het script leest vervolgens hetzelfde dagboek opnieuw, stuurt alleen `AllowVAT=true` en leest de stand terug. Als Exact een ETag meestuurt, gebruikt het script die bij het schrijven. Een verbindingsfout bij het schrijven of een onbevestigde teruglezing onderbreekt de uitvoering. Het uitvoeringsrapport geeft per divisie de uitkomst. Met `-RapportPad` kies je een nieuwe naam voor dat rapport.
+
 ## Eerdere workflow voor tijdelijke toegang en btw-wijzigingen
 
 Controleer in meerdere Exact Online-administraties of btw is toegestaan op memoriaaldagboek **94 – Loonjournaalposten**. Het PowerShell-script kan het vinkje aanzetten als code en naam exact overeenkomen, het dagboek ongeblokkeerd is en btw nog uitstaat.

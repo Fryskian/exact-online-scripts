@@ -37,7 +37,7 @@ jobs:
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "RELEASE_ARCHIVE=$archive" >> $env:GITHUB_ENV
 
-      - name: Publiceer het zelfstandige exportscript en de ZIP
+      - name: Publiceer beide zelfstandige scripts en de ZIP
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -45,6 +45,7 @@ jobs:
           $tag = "v$env:RELEASE_VERSION"
           $downloads = @(
               @{ Path = 'Export-ExactDagboek94.ps1'; Type = 'application/octet-stream' }
+              @{ Path = 'Set-ExactDagboek94Btw.ps1'; Type = 'application/octet-stream' }
               @{ Path = $env:RELEASE_ARCHIVE; Type = 'application/zip' }
           )
           $repo = $env:GITHUB_REPOSITORY
@@ -74,7 +75,7 @@ jobs:
               name = "Loonjournaal 94 · $tag"
               draft = $true
               prerelease = $prerelease
-              body = "Download Export-ExactDagboek94.ps1 voor de zelfstandige alleen-lezen inventarisatie van dagboek 94. De ZIP bevat daarnaast het oudere script voor tijdelijke toegang, de handleiding en een lege .env. De Windows-zelftest gebruikt fictieve administraties."
+              body = "Download Export-ExactDagboek94.ps1 voor de inventarisatie of Set-ExactDagboek94Btw.ps1 om btw op dagboek 94 Loonjournaalposten aan te zetten voor divisiecodes uit een CSV. Beide scripts werken zelfstandig. De ZIP bevat ook de handleiding en een lege .env."
           }
           if (!$release) {
               $release = Invoke-RestMethod "$base/releases" -Headers $headers -Method Post -ContentType 'application/json' -Body ($metadata | ConvertTo-Json)

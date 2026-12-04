@@ -17,7 +17,7 @@ foreach ($line in [IO.File]::ReadLines($template)) {
     }
 }
 
-$files = @('README.md','Export-ExactDagboek94.ps1','Invoke-ExactLoonjournaal.ps1','Test-ExactLoonjournaal.ps1',
+$files = @('README.md','Export-ExactDagboek94.ps1','Set-ExactDagboek94Btw.ps1','Invoke-ExactLoonjournaal.ps1','Test-ExactLoonjournaal.ps1',
     'New-ReleaseArchive.ps1','.env.example','.gitignore','.github/workflows/test.yml',
     '.github/workflows/release.yml','VERSION')
 foreach ($optional in @('LICENSE','CHANGELOG.md')) {
