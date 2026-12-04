@@ -55,6 +55,8 @@ Het script haalt administratietoewijzingen op via de XML-API en het dagboek via 
 
 Elke run maakt een resultaat-CSV en een apart actielog. Bewaar deze lokaal. Ze kunnen administratienamen, divisiecodes en gebruikers-ID's bevatten. Bij een fout na een toegangsaanvraag laat het actielog zien voor welke divisie en einddatum een toewijzing is aangevraagd.
 
+Bij een XML-leesfout geeft het actielog de methode, het XML-onderwerp, de HTTP-status en het herkende antwoordformaat. Een mislukte `GET` betreft het lezen van de administratietoewijzingen. Bij een onleesbaar antwoord op een `POST` kan de toegangsaanvraag al verwerkt zijn. Controleer in dat geval de eigen toewijzing en einddatum in Exact vóór een nieuwe schrijfrun.
+
 ## Teststatus
 
 De zelftest bestrijkt selectie, bevestiging, logging, tijdelijke toegang en foutafhandeling. Een volledige live proef van tijdelijke toegang, btw-wijziging en het latere verlopen van de toegang staat nog open. Valideer deze stappen in een eigen testadministratie vóór productiegebruik.

@@ -254,6 +254,17 @@ function Invoke-Exact([string]$Path, [string]$Method = 'GET', [string]$Body, [in
                 default { 'Geweigerd: oorzaak niet gespecificeerd' }
             }
         }
+        if ($xml -and $status -ge 200 -and $status -lt 300) {
+            try { $document = Read-ExactXml $response } catch {
+                $session.StopRun = $true
+                $reason = $_.Exception.Message
+                if ($Method -eq 'POST') { $reason += ' Controleer de toewijzing in Exact voordat je opnieuw schrijft.' }
+                Write-Action $requestId $Method $resource $logDivision $reason $status
+                throw "Exact HTTP $status bij $Method $resource (divisie $logDivision). $reason"
+            }
+            Write-Action $requestId $Method $resource $logDivision 'Exact-XML gelezen' $status
+            return ,$document
+        }
         Write-Action $requestId $Method $resource $logDivision $httpResult $status
         if ($status -eq 429 -and $Method -eq 'GET' -and $attempt -lt 3) {
             $wait = 60
@@ -312,13 +323,51 @@ function Read-OData([string]$Path) {
 function Read-ExactXml($Response) {
     $settings = [Xml.XmlReaderSettings]::new()
     $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
-    $reader = [Xml.XmlReader]::Create([IO.StringReader]::new((Get-ResponseText $Response)), $settings)
+    $settings.XmlResolver = $null
     $doc = [Xml.XmlDocument]::new()
     $doc.XmlResolver = $null
-    try { $doc.Load($reader) } finally { $reader.Dispose() }
-    if ($doc.DocumentElement.LocalName -cne 'eExact') { throw 'Exact gaf geen geldig XML-antwoord.' }
+    $stream = $Response.RawContentStream
+    $ownedInput = $reader = $null
+    try {
+        if ($stream -is [IO.Stream] -and $stream.CanSeek -and $stream.CanRead) {
+            $stream.Position = 0
+            $reader = [Xml.XmlReader]::Create($stream, $settings)
+        } elseif ($Response.Content -is [byte[]]) {
+            $ownedInput = [IO.MemoryStream]::new($Response.Content, $false)
+            $reader = [Xml.XmlReader]::Create($ownedInput, $settings)
+        } else {
+            $body = ([string]$Response.Content).TrimStart([char]0xfeff)
+            $ownedInput = [IO.StringReader]::new($body)
+            $reader = [Xml.XmlReader]::Create($ownedInput, $settings)
+        }
+        $doc.Load($reader)
+        if ($doc.DocumentElement.LocalName -cne 'eExact') { throw [FormatException]::new() }
+    } catch {
+        # Toon alleen categorieën en parserpositie. Een foutpagina kan sessie- of klantgegevens bevatten.
+        $media = ([string]$Response.Headers['Content-Type'] -split ';', 2)[0].Trim().ToLowerInvariant()
+        if ($media -notin @('application/xml','text/xml','text/html','application/xhtml+xml','application/json','text/plain','application/octet-stream','application/zip','application/gzip')) { $media = 'onbekend' }
+        $content = $Response.Content
+        $prefix = if ($content -is [byte[]]) {
+            [Text.Encoding]::UTF8.GetString($content, 0, [Math]::Min(128, $content.Length))
+        } else {
+            $text = [string]$content
+            $text.Substring(0, [Math]::Min(128, $text.Length))
+        }
+        $prefix = $prefix.TrimStart([char]0xfeff).TrimStart()
+        $format = if ($doc.DocumentElement.LocalName -ieq 'html' -or $prefix -match '^(?:<!doctype\s+html\b|<html\b)' -or $media -in 'text/html','application/xhtml+xml') { 'HTML' }
+            elseif ($prefix -match '^[\[{]' -or $media -eq 'application/json') { 'JSON' }
+            elseif (!$content.Length -and !($stream -is [IO.Stream] -and $stream.CanSeek -and $stream.Length)) { 'leeg antwoord' }
+            elseif ($doc.DocumentElement -and $doc.DocumentElement.LocalName -cne 'eExact') { 'ander XML-document' }
+            else { 'onleesbare XML of ander formaat' }
+        $failure = $_.Exception.GetBaseException()
+        $position = if ($failure -is [Xml.XmlException]) { " Regel $($failure.LineNumber), positie $($failure.LinePosition)." }
+        throw "Exact-XML verwacht, ontvangen: $format (Content-Type: $media).$position"
+    } finally {
+        if ($reader) { $reader.Dispose() }
+        if ($ownedInput) { $ownedInput.Dispose() }
+    }
     $errorNode = $doc.SelectSingleNode('/eExact/Messages/Message[not(@type="2")]')
-    if ($errorNode) { throw "Exact XML-melding: $($errorNode.Description)" }
+    if ($errorNode) { throw 'Exact meldt een fout in het eExact-antwoord.' }
     return ,$doc
 }
 
@@ -329,7 +378,7 @@ function Get-Assignments([int]$OnlyDivision = 0, [string]$Login) {
     $url = $path
     $seen = [Collections.Generic.HashSet[string]]::new()
     do {
-        $doc = Read-ExactXml (Invoke-Exact -Path $url -Target $OnlyDivision)
+        $doc = Invoke-Exact -Path $url -Target $OnlyDivision
         $topic = $doc.SelectSingleNode('/eExact/Topics/Topic[@code="UserAdministrations"]')
         $records = $doc.SelectNodes('/eExact/UserAdministrations/UserAdministration')
         if (!$topic -or !$topic.HasAttribute('count') -or [int]$topic.pagesize -lt 1 -or [int]$topic.GetAttribute('count') -ne $records.Count) {
@@ -392,7 +441,7 @@ function Resolve-OwnAccess($Result, $CurrentAssignments) {
     $body = "<eExact><UserAdministrations><UserAdministration><User ID='{$ownId}' username='$escaped'/><Administration code='$Division'/><EndDate>$end</EndDate></UserAdministration></UserAdministrations></eExact>"
     $path = "/docs/XMLUpload.aspx?Topic=UserAdministrations&_Division_=$OfficeDivision"
     Write-Action $runId TOEGANG 'Tijdelijke toewijzing' $Division "Aanvraag met einddatum $end"
-    $null = Read-ExactXml (Invoke-Exact -Path $path -Method POST -Body $body -Target $Division)
+    $null = Invoke-Exact -Path $path -Method POST -Body $body -Target $Division
     $verified = @(Get-Assignments $Division | Where-Object UserId -eq $ownId)
     if ($verified.Count -ne 1 -or $verified[0].EndDate -cne $end) {
         throw "De tijdelijke toekenning tot en met $end is niet bevestigd. Controleer de eigen toewijzing in Exact voor divisie $Division."

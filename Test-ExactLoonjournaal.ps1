@@ -109,7 +109,26 @@ function Invoke-WebRequest {
     if ($p -eq '/docs/XMLDownload.aspx') {
         Assert-Test ($q['_Division_'] -eq '10' -and $q['Topic'] -ceq 'UserAdministrations') 'verkeerde XML-context'
         if ($mock.XmlDenied) { return New-Response $mock.XmlDenied 403 }
-        return Get-TestXml $q
+        $response = Get-TestXml $q
+        switch ($mock.XmlFormat) {
+            'tekst-bom' { $response.Content = [string][char]0xfeff + $response.Content }
+            'utf16-bytes' {
+                $encoding = [Text.Encoding]::BigEndianUnicode
+                $response.Content = [byte[]]($encoding.GetPreamble() + $encoding.GetBytes($response.Content))
+            }
+            'ruwe-stream' {
+                $encoding = [Text.Encoding]::Unicode
+                $response.RawContentStream = [IO.MemoryStream]::new([byte[]]($encoding.GetPreamble() + $encoding.GetBytes($response.Content)))
+                $response.RawContentStream.Position = $response.RawContentStream.Length
+                $response.Content = 'verkeerd gedecodeerde tekst'
+            }
+            'HTML' { $response.Content = '<!doctype html><html>gevoelige-inhoud</html>'; $response.Headers['Content-Type'] = 'text/html; charset=utf-8' }
+            'JSON' { $response.Content = '{"error":"gevoelige-inhoud"}' }
+            'leeg antwoord' { $response.Content = ''; $response.StatusCode = 204 }
+            'onleesbare XML' { $response.Content = '<eExact>gevoelige-inhoud' }
+            'ander XML-document' { $response.Content = '<onverwacht>gevoelige-inhoud</onverwacht>' }
+        }
+        return $response
     }
     if ($p -eq '/docs/XMLUpload.aspx') {
         $grant = [xml][Text.Encoding]::UTF8.GetString($Body)
@@ -120,6 +139,7 @@ function Invoke-WebRequest {
         $mock.Own[$n]=$true
         $mock.OwnEndDates[$n] = if (!$mock.WrongGrantDate) { [string]$row.EndDate }
         $mock.Changes += "Toegang/$n"
+        if ($mock.BadUploadResponse) { return New-Response '{"error":"gevoelige-inhoud"}' }
         return New-Response '<eExact><Messages><Message type="2"/></Messages></eExact>'
     }
     if ($p -eq '/api/v1/10/system/Divisions') {
@@ -291,6 +311,27 @@ try {
     $message=''
     try { $null = Invoke-Fixture $true $true $false -CsvPath (Join-Path $tempFolder 'xml-403-onbekend.csv') } catch { $message=$_.Exception.Message }
     Assert-Test ($message -like '*oorzaak niet gespecificeerd*Lezen van administratietoewijzingen via XML*alleen REST-toegang*' -and !$mock.Reads.Count -and !$mock.Changes.Count) 'algemene 403 geeft de XML-beperking zonder een reden aan Exact toe te schrijven'
+    foreach ($format in @('tekst-bom','utf16-bytes','ruwe-stream')) {
+        Reset-Fixture
+        $mock.XmlFormat = $format
+        $mock.Names[20] = 'Cliënt Noord'
+        $rows = @(Invoke-Fixture $true $true $false -CsvPath (Join-Path $tempFolder "$format.csv"))
+        Assert-Test ($rows.Count -eq 1 -and $rows[0].Administratie -ceq 'Cliënt Noord' -and !$mock.Changes.Count) "XML-invoer $format"
+    }
+    foreach ($format in @('HTML','JSON','leeg antwoord','onleesbare XML','ander XML-document')) {
+        Reset-Fixture
+        $mock.XmlFormat = $format
+        $message = ''
+        try { $null = Invoke-Fixture $true $true $false -CsvPath (Join-Path $tempFolder "$format.csv") } catch { $message = $_.Exception.Message }
+        $log = [IO.File]::ReadAllText((Join-Path $tempFolder "$format-acties.csv"))
+        Assert-Test ($message -like "*GET*XMLDownload*ontvangen: $format*" -and $log -like "*ontvangen: $format*" -and "$message$log" -notlike '*gevoelige-inhoud*' -and !$mock.Reads.Count -and !$mock.Changes.Count) "XML-diagnose $format"
+    }
+    Reset-Fixture
+    $mock.BadUploadResponse = $true
+    $null = $mock.Own.Remove(20)
+    $message = ''
+    try { $null = Invoke-Fixture $false $true $false -CsvPath (Join-Path $tempFolder 'upload-antwoord.csv') } catch { $message = $_.Exception.Message }
+    Assert-Test ($message -like '*POST*XMLUpload*JSON*Controleer de toewijzing*' -and ($mock.Changes -join ',') -ceq 'Toegang/20') 'onbevestigde toegangsaanvraag stopt voor het dagboek, zonder POST te herhalen'
     # Zonder parameters: standaardkeuzes, invoercontrole en genummerde referentiegebruiker.
     Reset-Fixture
     foreach ($answer in @($testCallback,'5','','','','ongeldig',$registration.ToString(),'0','10','20','','0','2')) { $mock.Answers.Enqueue($answer) }
