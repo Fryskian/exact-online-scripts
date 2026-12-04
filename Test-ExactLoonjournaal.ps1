@@ -173,6 +173,18 @@ function Invoke-WebRequest {
     if (($mock.Inventory -or $mock.CsvScope) -and $n -eq $mock.DeniedDivision) { return New-Response 'Forbidden' 403 }
     if ($mock.Inventory -and $n -eq $mock.BadJournalPage) { return New-JsonResponse @{results=$null} }
     if ($n -eq $mock.BadSessionDivision) { return New-Response '' 401 }
+    if ($mock.PayrollJournals) {
+        Assert-Test ($Method -ceq 'GET' -and !$key -and $q['$select'] -ceq 'Division,Code,Description,AllowVAT' -and !$q['$filter']) 'alle dagboeken lezen voor de naamcontrole'
+        $skip = [int]$q['offset']
+        if ($skip -and $n -eq $mock.DeniedNextPage) { return New-Response 'Forbidden' 403 }
+        $all = $mock.PayrollJournals[$n]
+        $rows = @(foreach ($journal in $all | Select-Object -Skip $skip -First 2) {
+            if ($null -ne $journal) { $journal }
+        })
+        $payload = @{results=$rows}
+        if ($skip + 2 -lt $all.Count) { $payload.__next = ($Uri.AbsoluteUri -split '&offset=')[0] + '&offset=' + ($skip + 2) }
+        return New-JsonResponse $payload
+    }
     if ($Method -eq 'PUT') {
         if ($mock.CsvScope) { Assert-Test ($mock.ConfirmCount -eq 1 -and $mock.Opened.Count -eq 1 -and $Headers['If-Match'] -ceq '"test-versie"') 'alleen goedgekeurd dagboek en ontvangen ETag' }
         Assert-Test ($j -and $key -eq $j.ID -and $j.Code -ceq '94' -and $j.Description -ceq 'Loonjournaalposten' -and $j.Type -eq 90 -and !$j.IsBlocked) 'schrijfactie buiten het juiste dagboek'
@@ -311,6 +323,44 @@ function Test-InventoryWorklist {
     }
 }
 
+function Test-PayrollJournalSearch([scriptblock]$Command) {
+    Reset-Fixture
+    $mock.Inventory = $true
+    $mock.CsvScope = @(1003,10,20,1001,1005,1007)
+    $mock.DeniedDivision = 20
+    $mock.DeniedNextPage = 1001
+    $mock.PayrollJournals = @{
+        1003 = @(
+            @{Division=1003; Code='94'; Description='Loonjournaalposten'}
+            @{Division=1003; Code='01'; Description='Kas'}
+            @{Division=1003; Code='91'; Description='VoorLOON boekingen'; AllowVAT=$false}
+            @{Division=1003; Code='S1'; Description='Voorlopige SaLaRiSposten'; AllowVAT=$true}
+            @{Division=1003; Code='92'; Description='Loon en salaris'}
+        )
+        10 = @(@{Division=10; Code='94'; Description='Salaris'},@{Division=10; Code='93'; Description='Bank'})
+        1001 = @(
+            @{Division=1001; Code='90'; Description='Lonen en salarissen'}
+            @{Division=1001; Code='91'; Description='Kas'}
+            @{Division=1001; Code='92'; Description='Loon'}
+        )
+        1007 = @(@{Division=1007; Code='95'})
+    }
+    Set-Content -LiteralPath 'loon-werklijst.csv' -Value (@('Divisiecode') + $mock.CsvScope + 1003)
+    $mock.Answers.Enqueue('')
+    $mock.Answers.Enqueue('loon-werklijst.csv')
+    & $Command 6>$null 3>$null
+    $report = @(Get-ChildItem 'loondagboeken-*.csv' | Where-Object Name -NotLike '*-acties.csv')
+    Assert-Test ($report.Count -eq 1 -and $mock.Answers.Count -eq 0) 'plakken, CSV-keuze en resultaatbestand loondagboeken'
+    $rows = @(Import-Csv $report[0].FullName -Delimiter ';')
+    $found = @($rows | Where-Object Status -CEQ 'Gevonden')
+    Assert-Test (($found.Dagboekcode -join ',') -ceq '91,S1,92,90' -and ($found.BtwIngeschakeld -join ',') -ceq 'Nee,Ja,Onbekend,Onbekend') 'deelwoorden, hoofdletters, beide zoekwoorden, code 94 uitsluiten en vervolgpaginering'
+    Assert-Test ((@($rows | Where-Object Status -CEQ 'Geen treffer').Divisiecode -join ',') -ceq '10,1005') 'code 94 als enige naammatch en lege dagboeklijst zijn volledig gecontroleerd'
+    $unknown = @($rows | Where-Object Status -CEQ 'Onbekend')
+    Assert-Test (($unknown.Divisiecode -join ',') -ceq '20,1001,1007' -and $unknown[0].Toelichting -match '403' -and $unknown[1].Toelichting -match '403') 'onbekend bij ontbrekende naam of geweigerde pagina, eerdere treffers blijven behouden'
+    $audit = @(Import-Csv (Get-ChildItem 'loondagboeken-*-acties.csv').FullName -Delimiter ';')
+    Assert-Test (@($audit | Where-Object { $_.Onderdeel -like '*/financial/Journals' -and $_.Status -eq 'Gestart' }).Count -eq 9 -and !$mock.Changes.Count) 'dagboekaanroepen per pagina gelogd, geen wijzigingen'
+}
+
 function Test-PastedCommands {
     $pasteDir = Join-Path $tempFolder 'plakproef'
     $null = [IO.Directory]::CreateDirectory($pasteDir)
@@ -329,6 +379,8 @@ function Test-PastedCommands {
                 Assert-Test ($null -ne $archive.GetEntry($path)) "$path in de release-ZIP"
                 $commands[$name] = [scriptblock]::Create($content)
             }
+            $reader = [IO.StreamReader]::new($archive.GetEntry('plakken/Zoek-Loondagboeken.ps1').Open())
+            try { $searchCommand = [scriptblock]::Create($reader.ReadToEnd()) } finally { $reader.Dispose() }
         } finally { $archive.Dispose() }
 
         Reset-Fixture
@@ -353,6 +405,7 @@ function Test-PastedCommands {
             if ($modeChoice -eq '1') { Assert-Test (!$mock.ConfirmCount -and !$mock.Changes.Count) 'geplakte dry-run schrijft niets' }
         }
         Assert-Test ($mock.ConfirmCount -eq 1 -and $mock.Opened.Count -eq 1 -and ($mock.Changes -join ',') -ceq 'Btw/1003') 'geplakte btw-actie vereist beoordeling en bevestiging en controleert de dagboeknaam'
+        Test-PayrollJournalSearch $searchCommand
     } finally {
         Pop-Location
         foreach ($file in [IO.Directory]::EnumerateFiles($pasteDir)) { [IO.File]::Delete($file) }

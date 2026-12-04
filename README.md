@@ -7,6 +7,12 @@ Open hieronder het gewenste PowerShell-bestand op GitHub. Klik boven de code op 
 1. **Inventariseren.** Kies **1. Divisies uit een CSV-werklijst** en geef het pad naar je bestaande CSV. Kies **Opnieuw inloggen bij Exact** als de opgeslagen aanmelding van de vorige gebruiker is. PowerShell toont het pad naar de resultaat-CSV. [Inventarisatie-plakken.ps1](plakken/Inventarisatie-plakken.ps1)
 2. **Btw aanzetten.** Geef het pad naar de resultaat-CSV. Kies het bereik (eerste vijf, alle divisies of één divisie) en daarna alleen dry-run of uitvoeren. Bij uitvoeren opent eerst het dry-runrapport. Controleer het en typ `IKBENBEWUST` om de geplande wijzigingen vrij te geven. [Btw-wijzigen-plakken.ps1](plakken/Btw-wijzigen-plakken.ps1)
 
+## Zoek loondagboeken met een andere code dan 94
+
+Plak dit zelfstandige script in PowerShell en kies je CSV-werklijst of alle zichtbare administraties. Het leest de dagboeken via REST. Elke naam met `loon` of `salaris` telt mee, ongeacht hoofdletters en ongeacht de plaats in de naam. Zo vind je bijvoorbeeld `Overlopende loonkosten` en `SALARISBOEKINGEN`. Code `94` wordt overgeslagen. [Zoek-Loondagboeken.ps1](plakken/Zoek-Loondagboeken.ps1)
+
+In de Excel-CSV `loondagboeken-….csv` staat één rij per gevonden dagboek, met divisiecode, administratie, dagboekcode, naam en actuele btw-stand. Filter op **Status = Gevonden** voor de treffers. **Geen treffer** betekent dat de hele administratie is gecontroleerd. **Onbekend** betekent dat de controle onvolledig was, bijvoorbeeld bij HTTP 403. Eerder gelezen treffers blijven zichtbaar. De aanroepen staan in een afzonderlijk actielog. Het script wijzigt niets in Exact.
+
 ## Inventariseer dagboek 94 in alle zichtbare administraties
 
 Voor de inventarisatie heb je alleen `Export-ExactDagboek94.ps1` nodig. Sla het bestand op in een eigen map of pak de release-ZIP uit. Open PowerShell 7.2 of hoger in die map en start de export.
