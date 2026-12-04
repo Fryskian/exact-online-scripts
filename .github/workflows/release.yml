@@ -37,18 +37,20 @@ jobs:
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "RELEASE_ARCHIVE=$archive" >> $env:GITHUB_ENV
 
-      - name: Publiceer de geteste ZIP
+      - name: Publiceer het zelfstandige exportscript en de ZIP
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "v$env:RELEASE_VERSION"
-          $name = Split-Path -Leaf $env:RELEASE_ARCHIVE
+          $downloads = @(
+              @{ Path = 'Export-ExactDagboek94.ps1'; Type = 'application/octet-stream' }
+              @{ Path = $env:RELEASE_ARCHIVE; Type = 'application/zip' }
+          )
           $repo = $env:GITHUB_REPOSITORY
           $base = "$env:GITHUB_API_URL/repos/$repo"
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
           $prerelease = $env:RELEASE_VERSION.Contains('-')
-          $digest = 'sha256:' + (Get-FileHash -LiteralPath $env:RELEASE_ARCHIVE).Hash.ToLowerInvariant()
 
           # De lijst toont ook een eventueel eerder opgeslagen concept met dezelfde tag.
           $items = gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | {id,tag_name,draft,target_commitish} | @json'
@@ -56,7 +58,10 @@ jobs:
           $release = $items | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object tag_name -CEQ $tag | Select-Object -First 1
           if ($release -and !$release.draft) {
               $existing = Invoke-RestMethod "$base/releases/$($release.id)" -Headers $headers
-              if ($name -cnotin $existing.assets.name) { throw "Release $tag mist $name." }
+              foreach ($download in $downloads) {
+                  $name = Split-Path -Leaf $download.Path
+                  if ($name -cnotin $existing.assets.name) { throw "Release $tag mist $name." }
+              }
               Write-Host "Al gepubliceerd: $($existing.html_url)"
               return
           }
@@ -69,20 +74,25 @@ jobs:
               name = "Loonjournaal 94 · $tag"
               draft = $true
               prerelease = $prerelease
-              body = "Download de distributie-ZIP met het PowerShell-script, de handleiding en een lege .env. Start Export-ExactDagboek94.ps1 voor een alleen-lezen REST-inventarisatie in Excel-CSV. De eerdere workflow voor tijdelijke toegang vereist een bestaande app met XML-toegang. De Windows-zelftest gebruikt fictieve administraties."
+              body = "Download Export-ExactDagboek94.ps1 voor de zelfstandige alleen-lezen inventarisatie van dagboek 94. De ZIP bevat daarnaast het oudere script voor tijdelijke toegang, de handleiding en een lege .env. De Windows-zelftest gebruikt fictieve administraties."
           }
           if (!$release) {
               $release = Invoke-RestMethod "$base/releases" -Headers $headers -Method Post -ContentType 'application/json' -Body ($metadata | ConvertTo-Json)
           }
           $url = "$base/releases/$($release.id)"
           $assets = Invoke-RestMethod "$url/assets" -Headers $headers
-          $asset = $assets | Where-Object name -CEQ $name
-          if (!$asset) {
-              $upload = "https://uploads.github.com/repos/$repo/releases/$($release.id)/assets?name=$name"
-              $asset = Invoke-RestMethod $upload -Headers $headers -Method Post -ContentType 'application/zip' -InFile $env:RELEASE_ARCHIVE
+          foreach ($download in $downloads) {
+              $name = Split-Path -Leaf $download.Path
+              $digest = 'sha256:' + (Get-FileHash -LiteralPath $download.Path).Hash.ToLowerInvariant()
+              $asset = $assets | Where-Object name -CEQ $name
+              if (!$asset) {
+                  $upload = "https://uploads.github.com/repos/$repo/releases/$($release.id)/assets?name=$name"
+                  $asset = Invoke-RestMethod $upload -Headers $headers -Method Post -ContentType $download.Type -InFile $download.Path
+              }
+              if ($asset.digest -ne $digest) { throw "SHA-256 van $name wijkt af." }
+              "$name · $digest" >> $env:GITHUB_STEP_SUMMARY
           }
-          if ($asset.digest -ne $digest) { throw "SHA-256 van het releasebestand wijkt af." }
           $metadata.draft = $false
           $published = Invoke-RestMethod $url -Headers $headers -Method Patch -ContentType 'application/json' -Body ($metadata | ConvertTo-Json)
           if ($published.draft -or $published.prerelease -ne $prerelease) { throw 'Onverwachte publicatiestatus.' }
-          "$($published.html_url) · $($asset.name) · $digest" >> $env:GITHUB_STEP_SUMMARY
+          $published.html_url >> $env:GITHUB_STEP_SUMMARY

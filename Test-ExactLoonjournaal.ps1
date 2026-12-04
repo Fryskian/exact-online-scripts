@@ -334,7 +334,10 @@ $null = [IO.Directory]::CreateDirectory($scriptDir)
 $program = Join-Path $scriptDir 'Invoke-ExactLoonjournaal.ps1'
 $localSettings = Join-Path $scriptDir '.env'
 [IO.File]::Copy($sourceProgram,$program)
-$exportProgram = Join-Path $scriptDir 'Export-ExactDagboek94.ps1'
+$exportDir = Join-Path $tempFolder 'alleen-inventarisatie'
+$null = [IO.Directory]::CreateDirectory($exportDir)
+$exportProgram = Join-Path $exportDir 'Export-ExactDagboek94.ps1'
+$exportSettings = Join-Path $exportDir '.env'
 [IO.File]::Copy((Join-Path $PSScriptRoot 'Export-ExactDagboek94.ps1'),$exportProgram)
 $planFile = Join-Path $tempFolder 'plan.csv'
 $runFile = Join-Path $tempFolder 'uitvoering.csv'
@@ -358,7 +361,7 @@ try {
     $mock.DeniedDivision = 1003
     $mock.BadJournalPage = 1005
     $mock.Journals[1007].AllowVAT = $null
-    [IO.File]::WriteAllLines($localSettings,@("EXACT_CLIENT_ID=$registration", "EXACT_CLIENT_SECRET=$($mock.Secret)", "EXACT_REDIRECT_URI=$testCallback", 'EXACT_OFFICE_DIVISION=12345'))
+    [IO.File]::WriteAllLines($exportSettings,@("EXACT_CLIENT_ID=$registration", "EXACT_CLIENT_SECRET=$($mock.Secret)", "EXACT_REDIRECT_URI=$testCallback", 'EXACT_OFFICE_DIVISION=12345'))
     & $exportProgram -CsvPath 'inventaris.csv' 6>$null 3>$null
     $rows = @(Import-Csv -LiteralPath 'inventaris.csv' -Delimiter ';')
     $byCode = @{}
@@ -386,7 +389,7 @@ try {
     $mock.Own.Clear()
     & $exportProgram -CsvPath 'lege-inventaris.csv' 6>$null
     Assert-Test ([IO.File]::ReadAllLines((Join-Path $tempFolder 'lege-inventaris.csv')).Length -eq 1) 'lege lijst geeft een CSV met kopregel'
-    [IO.File]::Delete($localSettings)
+    [IO.File]::Delete($exportSettings)
     foreach ($case in @('invalid_client','invalid_grant','onvolledig','geen JSON','verbinding')) {
         Reset-Fixture
         $mock.TokenReply = $case
@@ -639,6 +642,8 @@ try {
     [IO.File]::Delete($localSettings)
     [IO.File]::Delete($program)
     [IO.File]::Delete($exportProgram)
+    [IO.File]::Delete($exportSettings)
+    [IO.Directory]::Delete($exportDir)
     [IO.Directory]::Delete($scriptDir)
     foreach ($file in [IO.Directory]::EnumerateFiles($tempFolder,'*.csv')) { [IO.File]::Delete($file) }
     [IO.Directory]::Delete($tempFolder)

@@ -2,7 +2,7 @@
 
 ## Inventariseer dagboek 94 in alle zichtbare administraties
 
-Pak de release-ZIP uit en open PowerShell 7.2 of hoger in die map. Start de export met:
+Voor de inventarisatie heb je alleen `Export-ExactDagboek94.ps1` nodig. Sla het bestand op in een eigen map of pak de release-ZIP uit. Open PowerShell 7.2 of hoger in die map en start de export.
 
 ```powershell
 .\Export-ExactDagboek94.ps1
