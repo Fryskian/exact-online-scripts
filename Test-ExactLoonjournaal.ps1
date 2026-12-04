@@ -311,6 +311,50 @@ function Test-InventoryWorklist {
     }
 }
 
+function Test-PastedCommands {
+    $pasteDir = Join-Path $tempFolder 'plakproef'
+    $null = [IO.Directory]::CreateDirectory($pasteDir)
+    Push-Location -LiteralPath $pasteDir
+    try {
+        $zip = & (Join-Path $PSScriptRoot 'New-ReleaseArchive.ps1') -Version '0.0.0' -OutputDirectory $pasteDir
+        $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+        $commands = @{}
+        try {
+            foreach ($name in 'Inventarisatie-plakken.txt','Btw-wijzigen-plakken.txt') {
+                $reader = [IO.StreamReader]::new($archive.GetEntry($name).Open())
+                try { $commands[$name] = [scriptblock]::Create($reader.ReadToEnd()) } finally { $reader.Dispose() }
+            }
+        } finally { $archive.Dispose() }
+
+        Reset-Fixture
+        $mock.Inventory = $true
+        $mock.CsvScope = @(1003,10)
+        $mock.Journals[10].Description = 'Ander dagboek'
+        [IO.File]::WriteAllLines((Join-Path $pasteDir '.env'),@("EXACT_CLIENT_ID=$registration", "EXACT_CLIENT_SECRET=$($mock.Secret)", "EXACT_REDIRECT_URI=$testCallback"))
+        [IO.File]::WriteAllLines((Join-Path $pasteDir 'mijn werklijst.csv'),@('Divisiecode','1003','10','1003'))
+        $mock.Answers.Enqueue('')
+        $mock.Answers.Enqueue('mijn werklijst.csv')
+        & ($commands['Inventarisatie-plakken.txt']) 6>$null
+        $report = @(Get-ChildItem 'btw-94-*.csv' | Where-Object Name -NotLike '*-acties.csv')
+        Assert-Test ($report.Count -eq 1 -and $mock.Answers.Count -eq 0 -and !$mock.Changes.Count) 'geplakte inventarisatie start direct het werklijstmenu'
+        $rows = @(Import-Csv $report[0].FullName -Delimiter ';')
+        Assert-Test (($rows.Divisiecode -join ',') -ceq '1003,10' -and $rows[1].NaamIsLoonjournaalposten -ceq 'Nee') 'geplakte inventarisatie leest uitsluitend de werklijst'
+
+        $mock.Inventory = $false
+        foreach ($modeChoice in '1','2') {
+            foreach ($answer in @($report[0].FullName,'1',$modeChoice)) { $mock.Answers.Enqueue($answer) }
+            & ($commands['Btw-wijzigen-plakken.txt']) 6>$null
+            Assert-Test ($mock.Answers.Count -eq 0) 'geplakte btw-actie gebruikt de interactieve bestands-, bereik- en moduskeuze'
+            if ($modeChoice -eq '1') { Assert-Test (!$mock.ConfirmCount -and !$mock.Changes.Count) 'geplakte dry-run schrijft niets' }
+        }
+        Assert-Test ($mock.ConfirmCount -eq 1 -and $mock.Opened.Count -eq 1 -and ($mock.Changes -join ',') -ceq 'Btw/1003') 'geplakte btw-actie vereist beoordeling en bevestiging en controleert de dagboeknaam'
+    } finally {
+        Pop-Location
+        foreach ($file in [IO.Directory]::EnumerateFiles($pasteDir)) { [IO.File]::Delete($file) }
+        [IO.Directory]::Delete($pasteDir)
+    }
+}
+
 function Test-CsvVat {
     Reset-Fixture
     $argsCsv = @{ClientId=$registration; ClientSecret=$testSecret; RedirectUri=$testCallback; InputCsv=(Join-Path $tempFolder 'bron.csv')}
@@ -723,6 +767,7 @@ try {
     Assert-Test ($empty.Count -eq 0 -and $lines.Length -eq 1 -and $lines[0] -match '"GeplandeBtwActie"') 'lege selectie heeft een CSV-kopregel'
     Test-CsvVat
     Test-InventoryWorklist
+    Test-PastedCommands
     if ($IsWindows) { Test-SessionCache }
 } finally {
     if ($IsWindows) {

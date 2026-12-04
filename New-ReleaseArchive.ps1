@@ -40,6 +40,27 @@ try {
                 try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
             } finally { $inputStream.Dispose() }
         }
+
+        # Eén complete console-invoer, met alle functies uit dezelfde bron als het losse script.
+        foreach ($variant in @(
+            @{ File = 'Inventarisatie-plakken.txt'; Source = 'Export-ExactDagboek94.ps1'; Start = 'Export-ExactDagboek94 -Menu' }
+            @{ File = 'Btw-wijzigen-plakken.txt'; Source = 'Set-ExactDagboek94Btw.ps1'; Start = 'Set-ExactDagboek94Btw' }
+        )) {
+            $name = [IO.Path]::GetFileNameWithoutExtension($variant.Source)
+            $body = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $variant.Source)).ReplaceLineEndings("`n")
+            $entry = $archive.CreateEntry($variant.File)
+            $entry.LastWriteTime = $timestamp
+            $writer = [IO.StreamWriter]::new($entry.Open(),[Text.UTF8Encoding]::new($false))
+            try {
+                $writer.NewLine = "`n"
+                $writer.WriteLine("if (`$PSVersionTable.PSVersion -ge [version]'7.2') {")
+                $writer.WriteLine("function $name {")
+                $writer.WriteLine($body.TrimEnd())
+                $writer.WriteLine('}')
+                $writer.WriteLine($variant.Start)
+                $writer.Write("} else { Write-Error 'Open PowerShell 7.2 of hoger en plak de tekst opnieuw.' }")
+            } finally { $writer.Dispose() }
+        }
     } finally { $archive.Dispose() }
     [IO.File]::Move($temporary,$destination)
     Write-Output $destination

@@ -506,7 +506,8 @@ if (!$DryRun -and !$Uitvoeren) {
 }
 
 if (!$PSBoundParameters.ContainsKey('EnvFile')) {
-    $defaultEnv = Join-Path $PSScriptRoot '.env'
+    $settingsDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+    $defaultEnv = Join-Path $settingsDir '.env'
     if (Test-Path -LiteralPath $defaultEnv -PathType Leaf -ErrorAction Stop) { $EnvFile = $defaultEnv }
 }
 if ($EnvFile) {

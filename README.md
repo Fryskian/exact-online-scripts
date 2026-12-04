@@ -1,5 +1,12 @@
 # Exact Online loonjournaal
 
+## Rechtstreeks plakken in PowerShell
+
+Open de gewenste `.txt` uit de GitHub-release in Kladblok. Kopieer de **hele tekst** met Ctrl+A en Ctrl+C. Open PowerShell 7.2 of hoger in de map met je werklijst, plak met Ctrl+V en druk op Enter. Het menu opent vanzelf. Een eventuele `.env` wordt uit de huidige map gelezen. Ontbrekende appgegevens kun je in het venster invullen. [Downloads op GitHub](https://github.com/Fryskian/exact-online-scripts/releases)
+
+1. **Inventarisatie-plakken.txt** — kies **1. Divisies uit een CSV-werklijst** en geef het pad naar je bestaande CSV. Kies **Opnieuw inloggen bij Exact** als de getoonde opgeslagen aanmelding van de vorige gebruiker is. Na de inventarisatie staat het pad naar de nieuwe resultaat-CSV in het venster.
+2. **Btw-wijzigen-plakken.txt** — plak deze tekst op dezelfde manier en geef het pad naar de nieuwe resultaat-CSV. Kies het bereik (eerste vijf, alle divisies of één divisie) en daarna alleen dry-run of uitvoeren. Bij uitvoeren opent eerst het dry-runrapport. Controleer het en typ `IKBENBEWUST` om de geplande wijzigingen vrij te geven.
+
 ## Inventariseer dagboek 94 in alle zichtbare administraties
 
 Voor de inventarisatie heb je alleen `Export-ExactDagboek94.ps1` nodig. Sla het bestand op in een eigen map of pak de release-ZIP uit. Open PowerShell 7.2 of hoger in die map en start de export.

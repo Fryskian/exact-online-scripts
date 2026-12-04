@@ -34,16 +34,19 @@ jobs:
         run: |
           $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
           $archive = ./New-ReleaseArchive.ps1 -Version $version -OutputDirectory $env:RUNNER_TEMP
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'exact-release')
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "RELEASE_ARCHIVE=$archive" >> $env:GITHUB_ENV
 
-      - name: Publiceer beide zelfstandige scripts en de ZIP
+      - name: Publiceer de plakteksten, scripts en ZIP
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "v$env:RELEASE_VERSION"
           $downloads = @(
+              @{ Path = (Join-Path $env:RUNNER_TEMP 'exact-release/Inventarisatie-plakken.txt'); Type = 'text/plain; charset=utf-8' }
+              @{ Path = (Join-Path $env:RUNNER_TEMP 'exact-release/Btw-wijzigen-plakken.txt'); Type = 'text/plain; charset=utf-8' }
               @{ Path = 'Export-ExactDagboek94.ps1'; Type = 'application/octet-stream' }
               @{ Path = 'Set-ExactDagboek94Btw.ps1'; Type = 'application/octet-stream' }
               @{ Path = $env:RELEASE_ARCHIVE; Type = 'application/zip' }
@@ -75,7 +78,7 @@ jobs:
               name = "Loonjournaal 94 · $tag"
               draft = $true
               prerelease = $prerelease
-              body = "Download Export-ExactDagboek94.ps1 voor de inventarisatie of Set-ExactDagboek94Btw.ps1 om btw op dagboek 94 Loonjournaalposten aan te zetten voor divisiecodes uit een CSV. Beide scripts werken zelfstandig. De ZIP bevat ook de handleiding en een lege .env."
+              body = "Kopieer de volledige inhoud van Inventarisatie-plakken.txt of Btw-wijzigen-plakken.txt naar PowerShell 7.2 of hoger en druk op Enter. Het menu opent vanzelf. De twee .ps1-bestanden zijn beschikbaar voor gebruik met parameters. De ZIP bevat ook de plakteksten, handleiding en een lege .env."
           }
           if (!$release) {
               $release = Invoke-RestMethod "$base/releases" -Headers $headers -Method Post -ContentType 'application/json' -Body ($metadata | ConvertTo-Json)
