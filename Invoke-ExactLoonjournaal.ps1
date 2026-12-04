@@ -211,16 +211,56 @@ function Read-AppSettings([string]$Path) {
     return $settings
 }
 
+function Save-ExactSession {
+    if (!$session.Remember) { return }
+    $temporary = "$($session.File).$([guid]::NewGuid()).tmp"
+    try {
+        $data = @{
+            ClientId=$ClientId.ToString(); Access=$session.Access; Refresh=$session.Refresh
+            Expires=([DateTimeOffset]$session.Expires).ToUnixTimeSeconds(); Login=$session.Login
+        } | ConvertTo-Json -Compress
+        $secret = ConvertTo-SecureString $data -AsPlainText -Force
+        try { $protected = ConvertFrom-SecureString $secret } finally { $secret.Dispose() }
+        [IO.File]::WriteAllText($temporary,$protected)
+        [IO.File]::Move($temporary,$session.File,$true)
+    } catch {
+        $session.StopRun = $true
+        Write-Action $runId SAVE 'Lokale aanmelding' $null 'Opslaan mislukt'
+        throw 'Opslaan van de versleutelde Exact-aanmelding is mislukt. Controleer de profielmap en kies bij de volgende start opnieuw inloggen.'
+    } finally { [IO.File]::Delete($temporary) }
+    Write-Action $runId SAVE 'Lokale aanmelding' $null 'Versleuteld opgeslagen'
+}
+
+function Read-ExactSession {
+    $secret = ConvertTo-SecureString ([IO.File]::ReadAllText($session.File))
+    try { $data = (ConvertFrom-SecureString $secret -AsPlainText) | ConvertFrom-Json -AsHashtable }
+    finally { $secret.Dispose() }
+    if ($data.ClientId -ne $ClientId.ToString() -or $data.Access -isnot [string] -or !$data.Access -or
+        $data.Refresh -isnot [string] -or !$data.Refresh -or $null -eq $data.Expires) {
+        throw 'Ongeldige opgeslagen aanmelding.'
+    }
+    $session.Expires = [DateTimeOffset]::FromUnixTimeSeconds($data.Expires).UtcDateTime
+    $session.Access = $data.Access
+    $session.Refresh = $data.Refresh
+    $session.Login = $data.Login
+}
+
+function Read-ClientSecretIfMissing {
+    if (!$session.ClientSecret) { $session.ClientSecret = Read-Host 'Client secret van de Exact-app' -AsSecureString }
+}
+
 function Set-ExactToken([hashtable]$Grant) {
+    Read-ClientSecretIfMissing
     $requestId = [guid]::NewGuid()
     $operation = "OAuth/$($Grant.grant_type)"
     Write-Action $requestId POST $operation $null 'Gestart'
     $httpStatus = $null
     $problem = 'Tokenaanvraag voorbereiden mislukt'
     $hint = ''
+    $refreshRejected = $false
     try {
         $Grant.client_id = $ClientId.ToString()
-        $Grant.client_secret = ConvertFrom-SecureString $ClientSecret -AsPlainText
+        $Grant.client_secret = ConvertFrom-SecureString $session.ClientSecret -AsPlainText
         $problem = 'Geen HTTP-antwoord'
         $res = Invoke-WebRequest -Method POST -Uri "$base/api/oauth2/token" -Body $Grant -ContentType 'application/x-www-form-urlencoded' -Headers @{Accept='application/json'} -SkipHttpErrorCheck:$true -MaximumRedirection 0 -TimeoutSec 30 -Verbose:$false -Debug:$false
         $httpStatus = [int]$res.StatusCode
@@ -228,6 +268,11 @@ function Set-ExactToken([hashtable]$Grant) {
         $token = (Get-ResponseText $res) | ConvertFrom-Json -AsHashtable -ErrorAction SilentlyContinue
         if ($httpStatus -lt 200 -or $httpStatus -ge 300 -or $token.error) {
             $problem = 'Tokenaanvraag geweigerd'
+            if ($Grant.grant_type -eq 'refresh_token' -and $httpStatus -in 400,401 -and (
+                $token.error -eq 'invalid_grant' -or
+                ($token.error -eq 'invalid_request' -and $token.error_description -like '*Old refresh token used*'))) {
+                $refreshRejected = $true
+            }
             # Neem uitsluitend vaste foutcodes over. Vrije servertekst kan de request of sleutels bevatten.
             switch -CaseSensitive ([string]$token.error) {
                 'invalid_client' { $problem = 'invalid_client'; $hint = 'Controleer de Client ID en het client secret van dezelfde appregistratie.' }
@@ -255,13 +300,70 @@ function Set-ExactToken([hashtable]$Grant) {
         }
         Write-Action $requestId POST $operation $null $problem $httpStatus
         $statusLabel = if ($httpStatus) { " (HTTP $httpStatus)" }
-        throw ("$operation$statusLabel - $problem. $hint".Trim())
+        if ($refreshRejected) { $hint = 'Kies bij de volgende start opnieuw inloggen.' }
+        $failure = [InvalidOperationException]::new(("$operation$statusLabel - $problem. $hint".Trim()))
+        $failure.Data['RefreshRejected'] = $refreshRejected
+        throw $failure
     }
     finally { $Grant.Clear() }
-    Write-Action $requestId POST $operation $null 'Geslaagd' $httpStatus
+    try { Save-ExactSession } finally { Write-Action $requestId POST $operation $null 'Geslaagd' $httpStatus }
 }
 
 function Connect-Exact {
+    if ($IsWindows) {
+        $directory = Join-Path $env:LOCALAPPDATA 'ExactOnlineScripts/Sessies'
+        $null = [IO.Directory]::CreateDirectory($directory)
+        $session.File = Join-Path $directory "$ClientId.token"
+        try {
+            # Houd hetzelfde slot vast tijdens latere tokenrotaties in deze run.
+            $session.Lock = [IO.FileStream]::new("$($session.File).lock",'OpenOrCreate','ReadWrite','None',4096,[IO.FileOptions]::DeleteOnClose)
+        } catch [IO.IOException] {
+            throw 'Kan het aanmeldbestand niet vergrendelen. Sluit een andere run voor deze Exact-app en controleer de profielmap.'
+        }
+        if ([IO.File]::Exists($session.File)) {
+            $session.Remember = $true
+            $needsRecovery = $true
+            try { Read-ExactSession }
+            catch { Write-Warning 'De opgeslagen aanmelding is onleesbaar. Je kunt deze vervangen door opnieuw in te loggen.' }
+            if ($session.Refresh) {
+                Write-Action $runId LOAD 'Lokale aanmelding' $null 'Gelezen'
+                $label = if ($session.Login) { $session.Login } else { 'gebruiker nog onbekend' }
+                Write-Host "1. Opgeslagen aanmelding gebruiken ($label)   2. Opnieuw inloggen bij Exact"
+                $needsRecovery = (Read-Number 'Welke aanmelding wil je gebruiken?' 2 1) -eq 1
+                if ($needsRecovery) {
+                    if ([datetime]::UtcNow -lt $session.Expires.AddSeconds(-5)) { return }
+                    try {
+                        Set-ExactToken @{grant_type='refresh_token'; refresh_token=$session.Refresh}
+                        return
+                    } catch {
+                        if (!$_.Exception.Data['RefreshRejected']) { throw }
+                        Write-Warning 'Exact heeft het opgeslagen refresh-token geweigerd.'
+                    }
+                }
+            }
+            if ($needsRecovery) {
+                Write-Host '1. Opnieuw inloggen en de aanmelding bewaren   2. Stoppen'
+                if ((Read-Number 'Hoe wil je verder?' 2 2) -eq 2) { throw 'Aanmelding geannuleerd.' }
+                $session.StopRun = $false
+            }
+        } else {
+            Write-Host '1. Inloggen en de aanmelding op deze pc bewaren   2. Alleen voor deze run inloggen'
+            $session.Remember = (Read-Number 'Wil je de Exact-aanmelding bewaren?' 2 1) -eq 1
+        }
+    }
+    $session.Login = $null
+    Connect-ExactBrowser
+}
+
+function Connect-ExactBrowser {
+    Read-ClientSecretIfMissing
+    if (!$RedirectUri) {
+        $configuredUri = $null
+        $answer = Read-Host 'Welke HTTPS-callback-URL is geregistreerd voor deze Exact-app?'
+        if (![uri]::TryCreate($answer,[UriKind]::Absolute,[ref]$configuredUri)) { throw 'Geef de volledige geregistreerde callback-URL op.' }
+        $RedirectUri = $configuredUri
+        Assert-RedirectUri $RedirectUri
+    }
     $state = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
     $encoded = [uri]::EscapeDataString($RedirectUri.AbsoluteUri)
     $authUrl = "$base/api/oauth2/auth?client_id=$ClientId&redirect_uri=$encoded&response_type=code&force_login=1&state=$state"
@@ -356,6 +458,7 @@ function Invoke-Exact([string]$Path, [string]$Method = 'GET', [string]$Body, [in
         }
         if ($status -lt 200 -or $status -ge 300) {
             if ($status -in 401,429 -or ($status -ge 500 -and !$Inventarisatie)) { $session.StopRun = $true }
+            if ($status -eq 401 -and $session.Remember) { throw 'Exact HTTP 401. Start het script opnieuw en kies opnieuw inloggen bij Exact.' }
             if ($status -eq 403) {
                 if ($Inventarisatie) { throw "Exact HTTP 403 bij $Method $resource. $httpResult." }
                 $explanation = "Exact HTTP 403 bij $Method $resource. $httpResult. Kantoor $OfficeDivision, doeldivisie $logDivision."
@@ -657,16 +760,13 @@ if ($EnvFile) {
         }
     } finally { $appSettings.Clear() }
 }
-if (!$RedirectUri) {
-    $configuredUri = $null
-    $answer = Read-Host 'Welke HTTPS-callback-URL is geregistreerd voor deze Exact-app?'
-    if (![uri]::TryCreate($answer,[UriKind]::Absolute,[ref]$configuredUri)) { throw 'Geef de volledige geregistreerde callback-URL op.' }
-    $RedirectUri = $configuredUri
+function Assert-RedirectUri([uri]$Uri) {
+    if (!$Uri.IsAbsoluteUri -or $Uri.Scheme -ne 'https' -or !$Uri.Host -or
+        !$Uri.IsDefaultPort -or $Uri.UserInfo -or $Uri.Query -or $Uri.Fragment) {
+        throw 'Gebruik de geregistreerde HTTPS-callback op het eigen domein, op de standaardpoort, zonder inloggegevens, query of fragment.'
+    }
 }
-if (!$RedirectUri.IsAbsoluteUri -or $RedirectUri.Scheme -ne 'https' -or !$RedirectUri.Host -or
-    !$RedirectUri.IsDefaultPort -or $RedirectUri.UserInfo -or $RedirectUri.Query -or $RedirectUri.Fragment) {
-    throw 'Gebruik de geregistreerde HTTPS-callback op het eigen domein, op de standaardpoort, zonder inloggegevens, query of fragment.'
-}
+if ($RedirectUri) { Assert-RedirectUri $RedirectUri }
 if ($showMenu -and !$Inventarisatie) {
     Write-Host 'Exact Online | Dagboek 94 - Loonjournaalposten'
     if (!$TargetDivision -and !$PSBoundParameters.ContainsKey('TestOnly') -and !$PSBoundParameters.ContainsKey('FullRun')) {
@@ -715,7 +815,7 @@ $runMode = if ($DryRun) { 'Dry-run' } elseif ($ReadOnly) { 'Alleen-lezen' } else
 $mode = if ($Inventarisatie) { 'alle zichtbare administraties (REST)' } elseif ($TestOnly) { "testadministratie $TestDivision" } elseif ($TargetDivision) { "productiedivisie $TargetDivision" } elseif ($FullRun) { 'alle geselecteerde productieadministraties' } else { 'maximaal vijf productieadministraties' }
 $productionWrite = !$TestOnly -and !$ReadOnly -and !$DryRun
 Write-Host "Bereik: $mode. Modus: $runMode."
-if (!$ClientSecret) { $ClientSecret = Read-Host 'Client secret van de Exact-app' -AsSecureString }
+$session.ClientSecret = $ClientSecret
 try {
     $phase = 'Aanmelding'
     $provider = $null
@@ -738,6 +838,11 @@ try {
     $activeDivision = 0
     if ($identity.Count -ne 1 -or ![int]::TryParse([string]$identity[0].CurrentDivision, [ref]$activeDivision) -or $activeDivision -lt 1) {
         throw 'Exact heeft geen eenduidige actieve divisie teruggegeven.'
+    }
+    $label = "$($identity[0].UserName) (divisie $activeDivision)"
+    if ($session.Remember -and $session.Login -cne $label) {
+        $session.Login = $label
+        Save-ExactSession
     }
     if ($Inventarisatie) {
         $ownId = [guid]$identity[0].UserID
@@ -851,6 +956,7 @@ try {
     if ($auditWriter) { Write-Action $runId RUN $mode $null 'Afgebroken' }
     throw
 } finally {
+    if ($session.Lock) { $session.Lock.Dispose() }
     $session.Clear()
     if ($planLock) { $planLock.Dispose() }
     if ($csvWriter) { $csvWriter.Dispose() }

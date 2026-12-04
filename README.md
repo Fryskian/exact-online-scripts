@@ -8,7 +8,7 @@ Pak de release-ZIP uit en open PowerShell 7.2 of hoger in die map. Start de expo
 .\Export-ExactDagboek94.ps1
 ```
 
-Meld je aan als de Exact-gebruiker van wie je de administraties wilt zien. Het script vraagt om de geregistreerde callback-URL, Client ID en het client secret als deze ontbreken. Plak na het inloggen de volledige terugkeer-URL in de afgeschermde prompt. Je kunt je eigen appgegevens ook in de meegeleverde lege `.env` naast het script zetten. Met `-CsvPath` kies je zelf een nieuwe bestandsnaam.
+Meld je de eerste keer aan als de Exact-gebruiker van wie je de administraties wilt zien. Het script vraagt om de ontbrekende appgegevens. Plak na het inloggen de volledige terugkeer-URL in de afgeschermde prompt. Op Windows kun je de aanmelding bewaren. Bij je volgende export volstaat dan Enter bij de getoonde gebruiker. Je kunt je appgegevens in de meegeleverde lege `.env` naast het script zetten. Met `-CsvPath` kies je zelf een nieuwe bestandsnaam.
 
 De export gebruikt uitsluitend de REST-API voor de administraties en dagboeken en werkt ook met nieuwe appregistraties. Na `current/Me` leest het script alle pagina’s van `system/Divisions` en per divisie `financial/Journals` voor code 94. Exact bepaalt het zichtbare bereik op basis van de aangemelde gebruiker en de appmachtiging. Het kantoor en de testadministratie tellen mee als ze zichtbaar zijn. [Exact over OAuth en administraties](https://support.exactonline.com/community/s/article/All-All-DNO-Content-oauth-eol-oauth-devstep2?language=en_GB)
 
@@ -57,7 +57,17 @@ EXACT_OFFICE_DIVISION=<technische-divisiecode-kantoor>
 .\Invoke-ExactLoonjournaal.ps1 -Menu
 ```
 
-Met `-EnvFile` kies je eventueel een ander bestand voor een tweede omgeving. Dat vervangt de automatische bestandskeuze. Expliciete parameters zoals `-RedirectUri` hebben voorrang op bestandswaarden. De OAuth-tokens blijven in het procesgeheugen.
+Met `-EnvFile` kies je eventueel een ander bestand voor een tweede omgeving. Dat vervangt de automatische bestandskeuze. Expliciete parameters zoals `-RedirectUri` hebben voorrang op bestandswaarden.
+
+## Je Exact-aanmelding opnieuw gebruiken
+
+Beide scripts delen op Windows één opgeslagen aanmelding per Client ID. Kies bij de eerste start **1. Inloggen en de aanmelding op deze pc bewaren** of **2. Alleen voor deze run inloggen**. Op andere besturingssystemen geldt de aanmelding alleen voor de huidige run.
+
+Bij de volgende start toont het script de opgeslagen Exact-gebruiker en de laatst gelezen divisie. Druk op **Enter** om daarmee door te gaan. Kies **2. Opnieuw inloggen bij Exact** als je van gebruiker wilt wisselen. Een geslaagde nieuwe aanmelding vervangt die van de vorige gebruiker voor dezelfde Client ID. Afzonderlijke appregistraties voor demo en productie hebben elk hun eigen bestand.
+
+Zolang het toegangstoken geldig is, gebruikt het script dit direct. Daarna vraagt het met het refresh-token een nieuw tokenpaar aan en slaat het dat meteen op, ook tijdens een lange run. Als Exact het refresh-token afwijst bij het starten, kun je opnieuw inloggen of stoppen. Vul de Client ID en het client secret in de lokale `.env` in als je die niet handmatig wilt opgeven. [Exact over het vernieuwen van tokens](https://support.exactonline.com/community/s/article/All-All-DNO-Content-oauth-eol-oauth-devstep4?language=en_GB)
+
+Het bestand staat in `%LOCALAPPDATA%\ExactOnlineScripts\Sessies\<client-id>.token`. Windows versleutelt de inhoud voor je eigen Windows-account op deze pc. Sluit beide scripts en verwijder dit bestand om de aanmelding lokaal te vergeten. [Microsoft over Windows-tokenversleuteling in PowerShell](https://learn.microsoft.com/powershell/module/microsoft.powershell.security/convertto-securestring)
 
 ## Bereik en wijzigingen
 

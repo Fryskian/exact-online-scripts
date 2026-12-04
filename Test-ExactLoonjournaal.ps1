@@ -19,6 +19,7 @@ function Reset-Fixture {
         Answers=[Collections.Generic.Queue[string]]::new(); ConfirmReply='IKBENBEWUST'; ConfirmCount=0
         Opened=@(); HttpCount=0; OpenFails=$false; AfterReview=$null; RetryOnce=$false
         Secret='fictief'; TokenReply='OK'; RefreshOnce=$false; XmlDenied=$false; WrongGrantDate=$false
+        Remember='2'; Grants=@(); AcceptedRefresh='test-refresh'; IssuedRefresh='test-refresh'; Browsers=0
     }
     foreach ($n in $mock.Divisions) {
         $mock.Journals[$n] = @{ID=[guid]::NewGuid().ToString(); Division=$n; Code='94'; Description='Loonjournaalposten'; Type=90; IsBlocked=$false; AllowVAT=$false}
@@ -26,6 +27,7 @@ function Reset-Fixture {
     }
 }
 function Start-Process([string]$FilePath) {
+    $mock.Browsers++
     $mock.State = [Web.HttpUtility]::ParseQueryString(([uri]$FilePath).Query)['state']
 }
 function Start-Sleep([int]$Seconds) { Assert-Test ($Seconds -eq 1) 'wachttijd na limietmelding' }
@@ -36,6 +38,7 @@ function Invoke-Item([string]$LiteralPath,$ErrorAction) {
     $mock.Opened += $LiteralPath
 }
 function Read-Host([string]$Prompt,[switch]$AsSecureString) {
+    if ($Prompt -like 'Wil je de Exact-aanmelding bewaren?*') { return $mock.Remember }
     if ($Prompt -like 'Typ exact IKBENBEWUST*') {
         if ($Prompt -like '*CSV-rapport*') {
             Assert-Test ($mock.Opened.Count -gt 0) 'rapport openen vóór bevestiging'
@@ -81,8 +84,10 @@ function Invoke-WebRequest {
     if ($Uri.AbsoluteUri -ceq 'https://start.exactonline.nl/api/oauth2/token') {
         Assert-Test ($Method -ceq 'POST' -and $ContentType -eq 'application/x-www-form-urlencoded' -and $Headers.Accept -eq 'application/json' -and !$Headers.Authorization -and $MaximumRedirection -eq 0) 'tokenverzoek'
         Assert-Test ($Body.client_id -eq $registration.ToString() -and $Body.client_secret -ceq $mock.Secret) 'appgegevens'
+        $mock.Grants += $Body.grant_type
         if ($Body.grant_type -eq 'refresh_token') {
-            Assert-Test ($Body.refresh_token -ceq 'test-refresh') 'refresh token'
+            Assert-Test ($Body.refresh_token -ceq $mock.AcceptedRefresh) 'laatst uitgegeven refresh-token'
+            if ($mock.RefreshError) { return New-Response ('{"error":"' + $mock.RefreshError + '"}') 400 }
         } else {
             Assert-Test ($Body.grant_type -ceq 'authorization_code' -and $Body.code -ceq 'test+code' -and $Body.redirect_uri -ceq $testCallback) 'autorisatiecode en callback'
         }
@@ -94,7 +99,7 @@ function Invoke-WebRequest {
             'verbinding'     { throw [System.Net.Http.HttpRequestException]::new('test-access') }
         }
         $seconds = if ($mock.RefreshOnce) { $mock.RefreshOnce=$false; '1' } else { '600' }
-        return New-Response (ConvertTo-Json -Compress @{access_token='test-access';refresh_token='test-refresh';expires_in=$seconds})
+        return New-Response (ConvertTo-Json -Compress @{access_token='test-access';refresh_token=$mock.IssuedRefresh;expires_in=$seconds})
     }
     Assert-Test ($Uri.Host -ceq 'start.exactonline.nl' -and $Headers.Authorization -ceq 'Bearer test-access') 'bestemming of authenticatie'
     if ($mock.RetryOnce) {
@@ -254,6 +259,73 @@ function Test-StandardModes {
         if ($case -ne 'teruglezing') { Assert-Test (!$mock.Changes.Count) "schrijfactie bij $case" }
     }
 }
+function Set-FixtureSessionExpired([string]$Path) {
+    $secret = ConvertTo-SecureString ([IO.File]::ReadAllText($Path))
+    try { $data = (ConvertFrom-SecureString $secret -AsPlainText) | ConvertFrom-Json -AsHashtable }
+    finally { $secret.Dispose() }
+    $data.Expires = 1
+    $secret = ConvertTo-SecureString ($data | ConvertTo-Json -Compress) -AsPlainText -Force
+    try { [IO.File]::WriteAllText($Path,(ConvertFrom-SecureString $secret)) } finally { $secret.Dispose() }
+}
+
+function Test-SessionCache {
+    Reset-Fixture
+    $mock.Remember = '1'
+    $mock.RefreshOnce = $true
+    $cache = Join-Path $env:LOCALAPPDATA "ExactOnlineScripts/Sessies/$registration.token"
+    $null = Invoke-Fixture $true $true $false -CsvPath 'eerste-aanmelding.csv'
+    Assert-Test (($mock.Grants -join ',') -ceq 'authorization_code,refresh_token' -and [IO.File]::Exists($cache)) 'eerste login en tussentijdse vernieuwing bewaren'
+    $encrypted = [IO.File]::ReadAllText($cache)
+    Assert-Test ($encrypted -match '^[0-9a-f]+$' -and $encrypted -notmatch 'test-access|test-refresh|fictief') 'tokenbestand bevat alleen DPAPI-cijfertekst'
+    $mock.Own.Clear()
+    $mock.Inventory = $true
+    $mock.Answers.Enqueue('')
+    & $exportProgram -ClientId $registration -CsvPath 'gedeelde-sessie.csv' 6>$null
+    Assert-Test ($mock.Browsers -eq 1 -and $mock.Grants.Count -eq 2) 'ander script hergebruikt de geldige sessie zonder callback of tokenaanvraag'
+
+    Set-FixtureSessionExpired $cache
+    $mock.IssuedRefresh = 'test-rotated'
+    $mock.Answers.Enqueue('1')
+    & $exportProgram -ClientId $registration -CsvPath 'vernieuwd.csv' 6>$null
+    Set-FixtureSessionExpired $cache
+    $mock.AcceptedRefresh = 'test-rotated'
+    $mock.Answers.Enqueue('1')
+    & $exportProgram -ClientId $registration -CsvPath 'opnieuw-vernieuwd.csv' 6>$null
+    Assert-Test ($mock.Browsers -eq 1 -and ($mock.Grants -join ',') -ceq 'authorization_code,refresh_token,refresh_token,refresh_token') 'laatste rotatie overleeft herstarts'
+
+    Set-FixtureSessionExpired $cache
+    $before = [IO.File]::ReadAllText($cache)
+    $mock.RefreshError = 'invalid_client'
+    $mock.Answers.Enqueue('1')
+    $message = ''
+    try { & $exportProgram -ClientId $registration -CsvPath 'cache-clientfout.csv' 6>$null } catch { $message = $_.Exception.Message }
+    Assert-Test ($message -like '*invalid_client*' -and $mock.Browsers -eq 1 -and [IO.File]::ReadAllText($cache) -ceq $before) 'clientfout behoudt cache en opent geen browser'
+    $mock.RefreshError = 'invalid_grant'
+    $mock.Answers.Enqueue('1')
+    $mock.Answers.Enqueue('2')
+    $message = ''
+    try { & $exportProgram -ClientId $registration -CsvPath 'cache-annuleren.csv' 6>$null 3>$null } catch { $message = $_.Exception.Message }
+    Assert-Test ($message -like '*geannuleerd*' -and $mock.Browsers -eq 1) 'geweigerd refresh-token biedt expliciete herstelkeuze'
+    $mock.Answers.Enqueue('1')
+    $mock.Answers.Enqueue('1')
+    & $exportProgram -ClientId $registration -RedirectUri $testCallback -CsvPath 'cache-herstel.csv' 6>$null 3>$null
+    Assert-Test ($mock.Browsers -eq 2 -and $mock.Grants[-1] -eq 'authorization_code') 'herstel via nieuwe login in dezelfde run'
+    $mock.Answers.Enqueue('2')
+    & $exportProgram -ClientId $registration -RedirectUri $testCallback -CsvPath 'andere-gebruiker.csv' 6>$null
+    Assert-Test ($mock.Browsers -eq 3 -and !$mock.Answers.Count) 'opnieuw inloggen bij een geldige sessie'
+
+    $otherRun = [IO.File]::Open("$cache.lock",'OpenOrCreate','ReadWrite','None')
+    try {
+        $message = ''
+        try { & $exportProgram -ClientId $registration -CsvPath 'gelijktijdig.csv' 6>$null } catch { $message = $_.Exception.Message }
+        Assert-Test ($message -like '*vergrendelen*' -and $mock.Browsers -eq 3) 'gelijktijdige run stopt voor authenticatie'
+    } finally { $otherRun.Dispose(); [IO.File]::Delete("$cache.lock") }
+    [IO.File]::WriteAllText($cache,'geen-versleutelde-sessie')
+    $mock.Answers.Enqueue('1')
+    & $exportProgram -ClientId $registration -RedirectUri $testCallback -CsvPath 'onleesbaar.csv' 6>$null 3>$null
+    Assert-Test ($mock.Browsers -eq 4 -and [IO.File]::ReadAllText($cache) -cne 'geen-versleutelde-sessie') 'onleesbare cache vervangen na expliciete keuze'
+}
+
 $dateNL = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([datetime]::UtcNow,'Europe/Amsterdam').ToString('yyyy-MM-dd')
 $tempFolder = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $null = [IO.Directory]::CreateDirectory($tempFolder)
@@ -271,8 +343,10 @@ $partialFile = Join-Path $tempFolder 'onvolledig.csv'
 $emptyFile = Join-Path $tempFolder 'leeg.csv'
 $sessionFile = Join-Path $tempFolder 'sessie.csv'
 $menuFile = Join-Path $tempFolder 'menu proef.csv'
+$originalAppData = $env:LOCALAPPDATA
 Push-Location -LiteralPath $tempFolder
 try {
+    if ($IsWindows) { $env:LOCALAPPDATA = $tempFolder }
     Test-StandardModes
     Reset-Fixture
     $mock.Inventory = $true
@@ -388,7 +462,7 @@ try {
     Assert-Test ($message -like '*POST*XMLUpload*JSON*Controleer de toewijzing*' -and ($mock.Changes -join ',') -ceq 'Toegang/20') 'onbevestigde toegangsaanvraag stopt voor het dagboek, zonder POST te herhalen'
     # Zonder parameters: standaardkeuzes, invoercontrole en genummerde referentiegebruiker.
     Reset-Fixture
-    foreach ($answer in @($testCallback,'5','','','','ongeldig',$registration.ToString(),'0','10','20','','0','2')) { $mock.Answers.Enqueue($answer) }
+    foreach ($answer in @('5','','','','ongeldig',$registration.ToString(),'0','10','20',$testCallback,'','0','2')) { $mock.Answers.Enqueue($answer) }
     $report = @(& $program 6>$null)
     Assert-Test ($report.Count -eq 1 -and $report[0].Division -eq 20 -and $report[0].Modus -ceq 'Alleen-lezen' -and $report[0].Referentiegebruiker -eq $reference -and !$mock.ConfirmCount -and !$mock.Changes.Count -and !$mock.Answers.Count) 'standaardmenu, invoercontrole en gebruikerskeuze'
 
@@ -549,7 +623,17 @@ try {
     $empty=@(Invoke-Fixture $true $false $true -CsvPath $emptyFile)
     $lines=[IO.File]::ReadAllLines($emptyFile)
     Assert-Test ($empty.Count -eq 0 -and $lines.Length -eq 1 -and $lines[0] -match '"GeplandeBtwActie"') 'lege selectie heeft een CSV-kopregel'
+    if ($IsWindows) { Test-SessionCache }
 } finally {
+    if ($IsWindows) {
+        $env:LOCALAPPDATA = $originalAppData
+        $cacheFolder = Join-Path $tempFolder 'ExactOnlineScripts/Sessies'
+        if ([IO.Directory]::Exists($cacheFolder)) {
+            [IO.File]::Delete((Join-Path $cacheFolder "$registration.token"))
+            [IO.Directory]::Delete($cacheFolder)
+            [IO.Directory]::Delete((Join-Path $tempFolder 'ExactOnlineScripts'))
+        }
+    }
     Pop-Location
     if ($envFixture) { [IO.File]::Delete($envFixture) }
     [IO.File]::Delete($localSettings)
@@ -559,4 +643,5 @@ try {
     foreach ($file in [IO.Directory]::EnumerateFiles($tempFolder,'*.csv')) { [IO.File]::Delete($file) }
     [IO.Directory]::Delete($tempFolder)
 }
-Write-Host 'Geslaagd: gerichte runs op divisie, verplichte actielogs, CSV-beoordeling voor productie, keuzemenu, zestien moduscombinaties, 100 fictieve klantadministraties, herhaalruns en foutgevallen.'
+Write-Host 'Geslaagd: gerichte runs op divisie, actielogs, CSV-beoordeling, keuzemenu, zestien moduscombinaties, 100 fictieve klantadministraties, herhaalruns en foutgevallen.'
+if ($IsWindows) { Write-Host 'Ook geslaagd: versleutelde aanmelding, hergebruik, tokenrotatie, gelijktijdige runs en herstel.' }
